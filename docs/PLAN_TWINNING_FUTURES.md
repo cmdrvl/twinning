@@ -2,7 +2,7 @@
 
 This document holds the real `twinning` directions that are intentionally
 outside the v0 implementation wedge in
-[PLAN_TWINNING.md](/Users/zac/Source/cmdrvl/twinning/docs/PLAN_TWINNING.md).
+[PLAN_TWINNING.md]([workspace]/twinning/docs/PLAN_TWINNING.md).
 
 The main plan stays focused on:
 
@@ -162,7 +162,7 @@ runner for the typed manifest surface. The shortest path to a fuller production
 twin-pair proof is:
 
 1. finish the v0 center from
-   [PLAN_TWINNING.md](/Users/zac/Source/cmdrvl/twinning/docs/PLAN_TWINNING.md)
+   [PLAN_TWINNING.md]([workspace]/twinning/docs/PLAN_TWINNING.md)
    phases 1-4
 2. add the migration-proof-specific surfaces below
 

@@ -1,8 +1,8 @@
 {
   "schema_version": "1.1.0",
   "tool_name": "twinning",
-  "tool_repo": "/Users/zac/Source/cmdrvl/twinning",
-  "audit_workspace": "/Users/zac/Source/cmdrvl/twinning/agent_ergonomics_audit",
+  "tool_repo": "[workspace]/twinning",
+  "audit_workspace": "[workspace]/twinning/agent_ergonomics_audit",
   "rubric_version": "<git SHA of references/rubric/SCORING-RUBRIC.md when scoring ran>",
   "passes": [
     {

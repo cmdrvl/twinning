@@ -323,7 +323,7 @@ If 40 agents each need a twin, the architecture cannot assume a multi-GB residen
 
 Twin-pair migration proof and the broader non-SQL interface-emulator roadmap
 are intentionally out of the v0 implementation center. They now live in
-[PLAN_TWINNING_FUTURES.md](/Users/zac/Source/cmdrvl/twinning/docs/PLAN_TWINNING_FUTURES.md).
+[PLAN_TWINNING_FUTURES.md]([workspace]/twinning/docs/PLAN_TWINNING_FUTURES.md).
 
 Among those deferred directions, the first post-v0 artifact mode should be
 twin-pair migration proof over the same Postgres kernel and snapshot contract.
@@ -387,7 +387,7 @@ Required checked-in location before phase-1 runtime work begins:
 
 Authoritative machine schema:
 
-- [schemas/twinning.canary-manifest.v0.schema.json](/Users/zac/Source/cmdrvl/twinning/schemas/twinning.canary-manifest.v0.schema.json)
+- [schemas/twinning.canary-manifest.v0.schema.json]([workspace]/twinning/schemas/twinning.canary-manifest.v0.schema.json)
 
 Required fields:
 
@@ -588,7 +588,7 @@ Artifact identity:
 
 - current artifact ID: `twinning.v0`
 - authoritative machine schema:
-  [schemas/twinning.v0.schema.json](/Users/zac/Source/cmdrvl/twinning/schemas/twinning.v0.schema.json)
+  [schemas/twinning.v0.schema.json]([workspace]/twinning/schemas/twinning.v0.schema.json)
 
 Required top-level fields:
 
@@ -761,7 +761,7 @@ The snapshot contract must be explicit enough to support the determinism claim.
 
 Authoritative machine schema:
 
-- [schemas/twinning.snapshot.v0.schema.json](/Users/zac/Source/cmdrvl/twinning/schemas/twinning.snapshot.v0.schema.json)
+- [schemas/twinning.snapshot.v0.schema.json]([workspace]/twinning/schemas/twinning.snapshot.v0.schema.json)
 
 A live `twinning.snapshot.v0` hash surface must include:
 
@@ -1085,7 +1085,7 @@ must not re-interpret backend state directly.
 | **4** | Make tournament mode swarm-safe | Backend trait, shared base snapshot, bounded-memory hot working set, per-agent copy-on-write overlay, lazy hydration, fast reset, memory-budget reporting | Tournament twins meet the startup/reset/private-RSS budgets below on the reference canaries | If per-agent twins still need large resident state, stop interface expansion and fix storage economics first |
 
 Replay/proof mode and non-SQL expansion continue in
-[PLAN_TWINNING_FUTURES.md](/Users/zac/Source/cmdrvl/twinning/docs/PLAN_TWINNING_FUTURES.md)
+[PLAN_TWINNING_FUTURES.md]([workspace]/twinning/docs/PLAN_TWINNING_FUTURES.md)
 once the v0 center above is real.
 
 The first deferred consumer of that replay/proof lane should be twin-pair
