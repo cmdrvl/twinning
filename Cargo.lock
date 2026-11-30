@@ -88,6 +88,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f202df86484c868dbad7eaa557ef785d5c66295e41b460ef922eca0723b842c"
 
 [[package]]
+name = "arrayvec"
+version = "0.7.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
+
+[[package]]
 name = "arrow-array"
 version = "58.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -255,6 +261,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "843867be96c8daad0d758b57df9392b6d8d271134fce549de6ce169ff98a92af"
 
 [[package]]
+name = "blake3"
+version = "1.8.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "64c0e36294adc8db531500e3f2b8ec75c4af9177271e9c6d33f93609d56e57cd"
+dependencies = [
+ "arrayvec",
+ "cc",
+ "cfg-if",
+ "constant_time_eq",
+ "cpufeatures 0.3.1",
+]
+
+[[package]]
 name = "block-buffer"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -345,6 +364,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a822ea5bc7590f9d40f1ba12c0dc3c2760f3482c6984db1573ad11031420831"
 
 [[package]]
+name = "cmdrvl-core"
+version = "0.1.0"
+source = "git+https://github.com/cmdrvl/core?rev=9cdf14a55f33fd8f426cbeb54fca478885239e7c#9cdf14a55f33fd8f426cbeb54fca478885239e7c"
+dependencies = [
+ "blake3",
+ "hmac",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "colorchoice"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -371,6 +402,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "constant_time_eq"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "core-foundation-sys"
 version = "0.8.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -381,6 +421,15 @@ name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "59ed5838eebb26a2bb2e58f6d5b5316989ae9d08bab10e0e6d103e656d1b0280"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "cpufeatures"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566"
 dependencies = [
  "libc",
 ]
@@ -1230,7 +1279,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
 dependencies = [
  "cfg-if",
- "cpufeatures",
+ "cpufeatures 0.2.17",
  "digest",
 ]
 
@@ -1672,8 +1721,8 @@ dependencies = [
 
 [[package]]
 name = "verify-core"
-version = "0.5.1"
-source = "git+https://github.com/cmdrvl/verify?rev=65faec1c4e7d305cf05c09f8228a71a11b3c4dc6#65faec1c4e7d305cf05c09f8228a71a11b3c4dc6"
+version = "0.8.0"
+source = "git+https://github.com/cmdrvl/verify?rev=6041073c072e6109fb0ca8bbeeb3054cc7000c35#6041073c072e6109fb0ca8bbeeb3054cc7000c35"
 dependencies = [
  "serde",
  "serde_json",
@@ -1681,9 +1730,11 @@ dependencies = [
 
 [[package]]
 name = "verify-engine"
-version = "0.5.1"
-source = "git+https://github.com/cmdrvl/verify?rev=65faec1c4e7d305cf05c09f8228a71a11b3c4dc6#65faec1c4e7d305cf05c09f8228a71a11b3c4dc6"
+version = "0.8.0"
+source = "git+https://github.com/cmdrvl/verify?rev=6041073c072e6109fb0ca8bbeeb3054cc7000c35#6041073c072e6109fb0ca8bbeeb3054cc7000c35"
 dependencies = [
+ "cmdrvl-core",
+ "serde",
  "serde_json",
  "verify-core",
 ]

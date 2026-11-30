@@ -177,7 +177,7 @@ mod tests {
         backend::{BaseSnapshotBackend, SessionOverlayManager},
         catalog::parse_postgres_schema,
         kernel::{storage::TableStorage, value::KernelValue},
-        redaction::VerifyRedaction,
+        redaction::{RedactionKey, VerifyRedaction},
         report::LiveVerifyArtifact,
     };
 
@@ -370,11 +370,61 @@ mod tests {
         assert_eq!(verify["policy_signals"]["severity_band"], "CLEAN");
         assert_eq!(verify["bindings"]["public.deals"]["kind"], "relation");
         assert_eq!(verify["bindings"]["public.deals"]["source"], "public.deals");
-        assert!(verify["bindings"]["public.deals"]["content_hash"].is_string());
+        assert!(verify["bindings"]["public.deals"]["content_hash"].is_null());
         assert!(verify["refusal"].is_null());
         assert_eq!(
             verify["results"].as_array().expect("results array").len(),
             2
+        );
+    }
+
+    /// bd-x3sv: an unkeyed hash of a small relation lets hidden cells be guessed, so default
+    /// output leaves it out, a key turns it into a keyed marker, and `--explicit` keeps it.
+    #[test]
+    fn the_relation_hash_leaves_default_output_unless_keyed_or_explicit() {
+        let catalog = seeded_catalog();
+        let bindings =
+            bind_committed_relations(&catalog, seeded_committed_tables(&catalog)).expect("bind");
+        let artifact = LiveVerifyArtifact::parse(
+            "constraints.verify.json",
+            br#"{"version":"verify.constraint.v1","constraint_set_id":"fixtures.public.deals",
+              "bindings":[{"name":"public.deals","kind":"relation","key_fields":["deal_id"]}],
+              "rules":[{"id":"R","severity":"error","portability":"portable",
+                "check":{"op":"not_null","binding":"public.deals","columns":["deal_id"]}}]}"#,
+        )
+        .expect("parse verify artifact");
+        let report = |redaction: &VerifyRedaction| {
+            execute_embedded_verify(&artifact, &bindings, redaction).expect("execute verify")
+        };
+        let key =
+            |text: &str| VerifyRedaction::resolve(false, Some(text.into())).expect("usable key");
+
+        let explicit = report(&VerifyRedaction::Explicit);
+        let plain = explicit["bindings"]["public.deals"]["content_hash"]
+            .as_str()
+            .expect("--explicit keeps the hash")
+            .to_owned();
+        assert!(plain.starts_with("sha256:") && plain.len() == 71, "{plain}");
+
+        let default = report(&VerifyRedaction::default());
+        let binding = default["bindings"]["public.deals"]
+            .as_object()
+            .expect("binding");
+        assert!(!binding.contains_key("content_hash"), "{default}");
+        assert!(!default.to_string().contains(&plain[7..]), "{default}");
+
+        let first_key = RedactionKey::from_env_value(Some("0123456789abcdef".into()))
+            .expect("usable key")
+            .expect("a key");
+        let keyed = report(&VerifyRedaction::Keyed(first_key.clone()));
+        assert_eq!(
+            keyed["bindings"]["public.deals"]["content_hash"],
+            json!(first_key.marker(&json!(plain)))
+        );
+        assert!(!keyed.to_string().contains(&plain[7..]), "{keyed}");
+        assert_ne!(
+            report(&key("fedcba9876543210"))["bindings"],
+            keyed["bindings"]
         );
     }
 

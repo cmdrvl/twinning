@@ -1,7 +1,7 @@
 //! Default redaction of the embedded verify report (bd-uk5d).
 //!
 //! A SECOND COPY of the rules in verify's `crates/verify-cli/src/redact.rs`, as of verify
-//! v0.7.5. verify applies them in its command line front end, after evaluation, so linking
+//! 6041073 (unreleased, after v0.8.0). verify applies them in its command line front end, after evaluation, so linking
 //! `verify-engine` does not bring them. Keep the two the same. verify's own tests of these
 //! rules are copied to `tests/redaction_rules.rs` in the root package (the one CI tests),
 //! so a change to the markers, the variable or the numbering here fails a test.
@@ -22,9 +22,11 @@
 //! One difference from verify: twinning always prints every affected entry, so verify's
 //! numbering of sampled human output has no counterpart here.
 //!
+//! `bindings.<name>.content_hash`, an unsalted hash over a whole relation, is left out by
+//! default and is a keyed marker when a key is set.
+//!
 //! What this does NOT cover: column names, binding names, rule ids, the rule's own
-//! predicate text, counts, and `bindings.<name>.content_hash`, an unsalted hash over the
-//! whole relation.
+//! predicate text and counts.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -124,10 +126,29 @@ impl VerifyRedaction {
 
     pub fn apply(&self, report: &mut VerifyReport) {
         match self {
-            Self::Ordinal => redact_report(report, None),
-            Self::Keyed(key) => redact_report(report, Some(key)),
+            Self::Ordinal => {
+                redact_report(report, None);
+                redact_content_hashes(report, None);
+            }
+            Self::Keyed(key) => {
+                redact_report(report, Some(key));
+                redact_content_hashes(report, Some(key));
+            }
             Self::Explicit => {}
         }
+    }
+}
+
+/// A relation's hash covers cells that are hidden, so a small relation could be guessed from
+/// it (bd-x3sv). It is left out, or with a key shown as the key's marker of its text, as
+/// verify does. The report's `constraint_hash` names the caller's constraints and stays.
+fn redact_content_hashes(report: &mut VerifyReport, key: Option<&RedactionKey>) {
+    for binding in report.bindings.values_mut() {
+        binding.content_hash = binding
+            .content_hash
+            .take()
+            .zip(key)
+            .map(|(hash, key)| key.marker(&Value::String(hash)));
     }
 }
 

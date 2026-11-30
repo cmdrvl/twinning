@@ -237,6 +237,24 @@ fn redaction_changes_only_row_keys_and_cells() {
             default.stdout,
             explicit.stdout
         );
+        // The one field that only --explicit has: the unkeyed relation hash (bd-x3sv).
+        let hash = explicit.json["verify"]["bindings"]["public.deals"]
+            .as_object_mut()
+            .expect("binding")
+            .remove("content_hash")
+            .expect("--explicit keeps the relation hash");
+        assert!(
+            hash.as_str()
+                .is_some_and(|hash| hash.starts_with("sha256:")),
+            "{name}: {hash}"
+        );
+        assert!(
+            default.json["verify"]["bindings"]["public.deals"]
+                .get("content_hash")
+                .is_none(),
+            "{name}: {}",
+            default.stdout
+        );
         let mut paths = Vec::new();
         differing_paths("", &default.json, &explicit.json, &mut paths);
         assert_eq!(paths, expected_paths, "{name}");

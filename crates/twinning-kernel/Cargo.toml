@@ -16,8 +16,8 @@ serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
 sqlparser = "0.53"
 thiserror = "2"
-verify-core = { git = "https://github.com/cmdrvl/verify", rev = "65faec1c4e7d305cf05c09f8228a71a11b3c4dc6" }
-verify-engine = { git = "https://github.com/cmdrvl/verify", rev = "65faec1c4e7d305cf05c09f8228a71a11b3c4dc6" }
+verify-core = { git = "https://github.com/cmdrvl/verify", rev = "6041073c072e6109fb0ca8bbeeb3054cc7000c35" }
+verify-engine = { git = "https://github.com/cmdrvl/verify", rev = "6041073c072e6109fb0ca8bbeeb3054cc7000c35" }
 
 [dev-dependencies]
 tempfile = "3"

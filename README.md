@@ -755,12 +755,17 @@ value, following standalone `verify`:
   `E_REDACTION_KEY` before anything listens, even with `--explicit`. The variable
   is read only for `--run` or `--serve` with `--verify`.
 - `--explicit` leaves the raw values.
+- `verify.bindings.<name>.content_hash`, an unsalted hash over a whole relation,
+  could be confirmed by guessing when the relation is small. It is **left out by
+  default**; with `VERIFY_REDACTION_KEY` set it is a
+  `redacted:hmac-sha256:<32 hex>` marker, and `--explicit` prints the plain
+  hash. This differs from 0.7.2, which always printed it. Anything that reads the
+  field must pass `--explicit`, or set a key and compare markers.
 
 Redaction runs after evaluation: outcome, counts, rule status and exit code are
 the same either way. It does **not** cover the snapshot (which is the committed
-data), `run.command` (your own command line), `--capture-refused-statements`
-text, or `verify.bindings.<name>.content_hash`, an unsalted hash over a whole
-relation that can be confirmed by guessing when the relation is small.
+data), `run.command` (your own command line) or `--capture-refused-statements`
+text.
 
 Live-shape discipline:
 

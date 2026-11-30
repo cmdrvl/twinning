@@ -479,7 +479,7 @@
     "verify_binding_report": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["kind", "source", "content_hash"],
+      "required": ["kind", "source"],
       "properties": {
         "kind": {
           "const": "relation"
@@ -489,7 +489,16 @@
           "minLength": 1
         },
         "content_hash": {
-          "$ref": "#/$defs/sha256"
+          "description": "Absent by default. A keyed marker when VERIFY_REDACTION_KEY is set; the plain sha256 only with --explicit.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/sha256"
+            },
+            {
+              "type": "string",
+              "pattern": "^redacted:hmac-sha256:[0-9a-f]{32}$"
+            }
+          ]
         },
         "input_verification": {
           "oneOf": [
