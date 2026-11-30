@@ -1,7 +1,7 @@
 //! Default redaction of the embedded verify report (bd-uk5d).
 //!
 //! A SECOND COPY of the rules in verify's `crates/verify-cli/src/redact.rs`, as of verify
-//! 6041073 (unreleased, after v0.8.0). verify applies them in its command line front end, after evaluation, so linking
+//! v0.9.0. verify applies them in its command line front end, after evaluation, so linking
 //! `verify-engine` does not bring them. Keep the two the same. verify's own tests of these
 //! rules are copied to `tests/redaction_rules.rs` in the root package (the one CI tests),
 //! so a change to the markers, the variable or the numbering here fails a test.

@@ -1721,8 +1721,8 @@ dependencies = [
 
 [[package]]
 name = "verify-core"
-version = "0.8.0"
-source = "git+https://github.com/cmdrvl/verify?rev=6041073c072e6109fb0ca8bbeeb3054cc7000c35#6041073c072e6109fb0ca8bbeeb3054cc7000c35"
+version = "0.9.0"
+source = "git+https://github.com/cmdrvl/verify?rev=0b0b3c2a50653767c62ccf10d0f96428963a26f4#0b0b3c2a50653767c62ccf10d0f96428963a26f4"
 dependencies = [
  "serde",
  "serde_json",
@@ -1730,8 +1730,8 @@ dependencies = [
 
 [[package]]
 name = "verify-engine"
-version = "0.8.0"
-source = "git+https://github.com/cmdrvl/verify?rev=6041073c072e6109fb0ca8bbeeb3054cc7000c35#6041073c072e6109fb0ca8bbeeb3054cc7000c35"
+version = "0.9.0"
+source = "git+https://github.com/cmdrvl/verify?rev=0b0b3c2a50653767c62ccf10d0f96428963a26f4#0b0b3c2a50653767c62ccf10d0f96428963a26f4"
 dependencies = [
  "cmdrvl-core",
  "serde",
