@@ -408,6 +408,48 @@ mod tests {
     }
 
     #[test]
+    fn postgres_seed_import_keeps_every_digit_of_a_number() {
+        let tempdir = tempdir().expect("tempdir");
+        let seed_path = tempdir.path().join("seed.jsonl");
+        let catalog = parse_postgres_schema("CREATE TABLE public.n (id TEXT PRIMARY KEY, v TEXT);")
+            .expect("schema");
+        // The number as written in the seed, and the cell it must become.
+        let text = |value: &str| KernelValue::Text(value.to_owned());
+        let cases = [
+            // An f64 prints each of these as another number.
+            ("12345678901234567.89", text("12345678901234567.89")),
+            ("0.1000000000000000000001", text("0.1000000000000000000001")),
+            ("985085759598861.9", text("985085759598861.9")),
+            ("18446744073709551617", text("18446744073709551617")),
+            ("-9223372036854775809", text("-9223372036854775809")),
+            ("1.00000000000000000001e2", text("1.00000000000000000001e2")),
+            // Inside an array, the whole value keeps its text.
+            ("[1.0000000000000000001]", text("[1.0000000000000000001]")),
+            // What an f64 or an integer holds is loaded as before.
+            ("1.50", text("1.5")),
+            ("0.1", text("0.1")),
+            ("[1,0.5]", text("[1,0.5]")),
+            ("42", text("42")),
+            ("18446744073709551615", text("18446744073709551615")),
+        ];
+        let seed: String = cases
+            .iter()
+            .enumerate()
+            .map(|(index, (written, _))| {
+                format!(
+                    "{{\"version\":\"twinning.seed-data.v0\",\"kind\":\"row\",\"twin\":\"postgres\",\"target_kind\":\"relation\",\"target\":\"public.n\",\"row\":{{\"id\":\"r{index}\",\"v\":{written}}}}}\n"
+                )
+            })
+            .collect();
+        fs::write(&seed_path, seed).expect("write seed");
+
+        let tables = load_postgres_seed_tables(&catalog, &seed_path).expect("seed import");
+        let got: Vec<KernelValue> = tables[0].rows().map(|row| row.values[1].clone()).collect();
+        let wanted: Vec<KernelValue> = cases.into_iter().map(|(_, cell)| cell).collect();
+        assert_eq!(got, wanted);
+    }
+
+    #[test]
     fn postgres_seed_import_refuses_wrong_shape_and_constraint_failures() {
         let tempdir = tempdir().expect("tempdir");
         let catalog = parse_postgres_schema(

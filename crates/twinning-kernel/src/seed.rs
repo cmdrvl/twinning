@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value as JsonValue;
+use serde_json::{Value as JsonValue, value::RawValue};
 use thiserror::Error;
 
 pub const SEED_CONTRACT_VERSION: &str = "twinning.seed-contract.v0";
@@ -188,9 +188,77 @@ struct RawSeedLine {
     fields: Option<Vec<SeedField>>,
     seedable: Option<bool>,
     reason: Option<String>,
-    row: Option<BTreeMap<String, JsonValue>>,
+    /// Kept as written: parsing a number can round it.
+    row: Option<BTreeMap<String, Box<RawValue>>>,
     #[serde(default)]
     payload: BTreeMap<String, JsonValue>,
+}
+
+/// One seed cell. It is the parsed value where every number in it prints back as the number
+/// written, and otherwise a string holding the JSON text as written, so no digit is lost.
+fn seed_cell(written: &RawValue) -> Result<JsonValue, serde_json::Error> {
+    let text = written.get();
+    let parsed: JsonValue = serde_json::from_str(text)?;
+    for number in number_tokens(text) {
+        let printed = serde_json::from_str::<JsonValue>(number)?.to_string();
+        if decimal(number) != decimal(&printed) {
+            return Ok(JsonValue::String(text.to_owned()));
+        }
+    }
+    Ok(parsed)
+}
+
+/// The number tokens of a valid JSON text.
+fn number_tokens(json: &str) -> Vec<&str> {
+    let bytes = json.as_bytes();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'"' => {
+                at += 1;
+                while at < bytes.len() && bytes[at] != b'"' {
+                    at += if bytes[at] == b'\\' { 2 } else { 1 };
+                }
+                at += 1;
+            }
+            b'-' | b'0'..=b'9' => {
+                let start = at;
+                while at < bytes.len()
+                    && matches!(bytes[at], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9')
+                {
+                    at += 1;
+                }
+                found.push(&json[start..at]);
+            }
+            _ => at += 1,
+        }
+    }
+    found
+}
+
+/// Sign, significant digits and power of ten of a JSON number, so that two spellings of one
+/// decimal are equal. `None` for an exponent too large to hold.
+fn decimal(number: &str) -> Option<(bool, String, i64)> {
+    let (negative, body) = match number.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, number),
+    };
+    let (mantissa, exponent) = match body.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, exponent.parse::<i64>().ok()?),
+        None => (body, 0),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let all = format!("{whole}{fraction}");
+    let leading = all.trim_start_matches('0');
+    let digits = leading.trim_end_matches('0');
+    if digits.is_empty() {
+        return Some((false, String::new(), 0));
+    }
+    let power = exponent
+        .checked_sub(i64::try_from(fraction.len()).ok()?)?
+        .checked_add(i64::try_from(leading.len() - digits.len()).ok()?)?;
+    Some((negative, digits.to_owned(), power))
 }
 
 pub fn parse_seed_jsonl(input: &str) -> Result<SeedJsonlDocument, SeedJsonlError> {
@@ -368,7 +436,14 @@ fn data_row_from_raw(raw: RawSeedLine, line: usize) -> Result<SeedDataRow, SeedJ
 
     let row = raw
         .row
-        .ok_or(SeedJsonlError::MissingField { line, field: "row" })?;
+        .ok_or(SeedJsonlError::MissingField { line, field: "row" })?
+        .into_iter()
+        .map(|(column, written)| Ok((column, seed_cell(&written)?)))
+        .collect::<Result<BTreeMap<_, _>, serde_json::Error>>()
+        .map_err(|source| SeedJsonlError::Parse {
+            line,
+            error: source.to_string(),
+        })?;
 
     Ok(SeedDataRow {
         version: raw.version,
