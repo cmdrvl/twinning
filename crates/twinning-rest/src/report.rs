@@ -1,6 +1,6 @@
 //! Startup routing attribution report for REST route classification.
 
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 use twinning_kernel::report::RunReport;
@@ -16,10 +16,19 @@ use super::{
 
 pub const REST_REPORT_VERSION: &str = "twinning.rest-report.v0";
 
+fn report_tool() -> String {
+    String::from("twinning")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RestReport {
+    #[serde(default = "report_tool")]
+    pub tool: String,
     pub version: String,
     pub outcome: String,
+    /// Counts of the session's outcomes, for `assess` policies to match.
+    #[serde(default)]
+    pub policy_signals: BTreeMap<String, u64>,
     pub spec: RestSpecReport,
     pub session: RestSessionSummary,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -52,9 +61,29 @@ impl RestReport {
             "PASS"
         };
 
+        let canary_failures = canary.as_ref().map_or(0, |canary| canary.failed as u64);
+        let policy_signals = [
+            ("request_count", session.request_count as u64),
+            ("refusal_count", session.refusals.values().sum()),
+            (
+                "unknown_field_refusals",
+                session.refusals.get("unknown_field").copied().unwrap_or(0),
+            ),
+            (
+                "constraint_violation_count",
+                session.constraint_violations.values().sum(),
+            ),
+            ("canary_failure_count", canary_failures),
+        ]
+        .into_iter()
+        .map(|(name, count)| (name.to_owned(), count))
+        .collect();
+
         Self {
+            tool: report_tool(),
             version: REST_REPORT_VERSION.to_owned(),
             outcome: outcome.to_owned(),
+            policy_signals,
             spec,
             session,
             canary,
@@ -493,6 +522,57 @@ mod tests {
             conflict: conflict.map(str::to_owned),
             status,
         }
+    }
+
+    /// bd-a5r2: `assess` reads `tool` and `policy_signals` from a report.
+    #[test]
+    fn a_rest_report_names_its_tool_and_counts_what_policies_match() {
+        let spec = RestSpecReport {
+            source: String::from("api.yaml"),
+            hash: String::from("sha256:0"),
+            resource_count: 1,
+            route_count: 1,
+            security_schemes_bypassed: Vec::new(),
+        };
+        let signals = |session: RestSessionSummary| {
+            let report = RestReport::new(spec.clone(), session, None);
+            let rendered = report.render_json().expect("render");
+            let json: serde_json::Value = serde_json::from_str(&rendered).expect("JSON");
+            assert_eq!(json["tool"], "twinning");
+            json["policy_signals"].clone()
+        };
+
+        assert_eq!(
+            signals(RestSessionSummary::default()),
+            serde_json::json!({
+                "canary_failure_count": 0,
+                "constraint_violation_count": 0,
+                "refusal_count": 0,
+                "request_count": 0,
+                "unknown_field_refusals": 0
+            })
+        );
+        let counts = |entries: &[(&str, u64)]| {
+            entries
+                .iter()
+                .map(|(name, count)| ((*name).to_owned(), *count))
+                .collect()
+        };
+        assert_eq!(
+            signals(RestSessionSummary {
+                request_count: 9,
+                refusals: counts(&[("unknown_field", 2), ("type_mismatch", 1)]),
+                constraint_violations: counts(&[("unique", 1), ("foreign_key", 3)]),
+                ..RestSessionSummary::default()
+            }),
+            serde_json::json!({
+                "canary_failure_count": 0,
+                "constraint_violation_count": 4,
+                "refusal_count": 3,
+                "request_count": 9,
+                "unknown_field_refusals": 2
+            })
+        );
     }
 
     #[test]

@@ -167,6 +167,7 @@ fn run_inner(config: RestConfig) -> RefusalResult<Execution> {
     );
     if json_mode {
         let mut summary = json!({
+            "tool": "twinning",
             "version": "twinning.rest-run.v0",
             "outcome": if failed { "FAIL" } else { "PASS" },
             "child": {

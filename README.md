@@ -721,6 +721,29 @@ which is there only when it failed. The exit code stays `0`, so read the outcome
 not just the exit code. These three give the child no time limit: `timed_out` is
 always `false`, and a child that never ends keeps `twinning` running.
 
+### REST and MCP reports in `assess`
+
+`twinning.rest-report.v0` and `twinning.mcp-report.v0` carry
+`"tool": "twinning"` and `policy_signals`, so `assess` reads them directly.
+REST signals: `request_count`, `refusal_count`, `unknown_field_refusals`,
+`constraint_violation_count` and `canary_failure_count`. MCP signals:
+`request_count`, `refusal_count`, `unsupported_tool_calls` and
+`unsupported_protocol_requests`. `assess` matches signals exactly.
+
+**A report's `outcome` stays `PASS` when requests were refused,** so a contract
+policy has to match a signal:
+
+```yaml
+rules:
+  - name: clean
+    when:
+      twinning: { outcome: PASS, signals: { unknown_field_refusals: 0 } }
+    then: { decision_band: PROCEED }
+  - name: contract-break
+    default: true
+    then: { decision_band: BLOCK, risk_code: TWIN_CONTRACT_BREAK }
+```
+
 ### REST canary (`rest --canary <FILE>`)
 
 A canary is a JSON object with one key, `assertions`, holding at least one

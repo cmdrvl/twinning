@@ -125,6 +125,7 @@ fn run_inner(config: McpConfig) -> RefusalResult<Execution> {
     );
     if config.json {
         stdout = serde_json::to_string_pretty(&json!({
+            "tool": "twinning",
             "version": "twinning.mcp-run.v0",
             "outcome": if child_report.failed() { "FAIL" } else { "PASS" },
             "child": {

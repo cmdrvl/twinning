@@ -4,8 +4,30 @@
   "title": "twinning.rest-report.v0",
   "type": "object",
   "additionalProperties": false,
-  "required": ["version", "outcome", "spec", "session", "next_step"],
+  "required": ["tool", "version", "outcome", "policy_signals", "spec", "session", "next_step"],
   "properties": {
+    "tool": {
+      "const": "twinning"
+    },
+    "policy_signals": {
+      "description": "Counts of the session's outcomes, for assess policies to match exactly.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "canary_failure_count",
+        "constraint_violation_count",
+        "refusal_count",
+        "request_count",
+        "unknown_field_refusals"
+      ],
+      "properties": {
+        "canary_failure_count": { "type": "integer", "minimum": 0 },
+        "constraint_violation_count": { "type": "integer", "minimum": 0 },
+        "refusal_count": { "type": "integer", "minimum": 0 },
+        "request_count": { "type": "integer", "minimum": 0 },
+        "unknown_field_refusals": { "type": "integer", "minimum": 0 }
+      }
+    },
     "version": {
       "const": "twinning.rest-report.v0"
     },

@@ -13,10 +13,19 @@ use super::{
 
 pub const MCP_REPORT_VERSION: &str = "twinning.mcp-report.v0";
 
+fn report_tool() -> String {
+    "twinning".to_owned()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpReport {
+    #[serde(default = "report_tool")]
+    pub tool: String,
     pub version: String,
     pub outcome: String,
+    /// Counts of the session's outcomes, for `assess` policies to match.
+    #[serde(default)]
+    pub policy_signals: BTreeMap<String, u64>,
     pub catalog: McpCatalogReport,
     pub session: McpSessionSummary,
     pub warnings: Vec<String>,
@@ -92,9 +101,27 @@ pub struct McpProtocolVersionLog {
 impl McpReport {
     pub fn new(catalog: &McpCatalog, session: McpSessionSummary) -> Self {
         let warnings = protocol_warnings(&session.protocol_versions);
+        let policy_signals = [
+            ("request_count", session.request_count as u64),
+            ("refusal_count", session.refusal_count),
+            ("unsupported_tool_calls", session.tool_calls.unsupported),
+            (
+                "unsupported_protocol_requests",
+                session
+                    .protocol_versions
+                    .unsupported_requested
+                    .values()
+                    .sum(),
+            ),
+        ]
+        .into_iter()
+        .map(|(name, count)| (name.to_owned(), count))
+        .collect();
         Self {
+            tool: report_tool(),
             version: MCP_REPORT_VERSION.to_owned(),
             outcome: "PASS".to_owned(),
+            policy_signals,
             catalog: McpCatalogReport::from_catalog(catalog),
             session,
             warnings,
@@ -237,6 +264,49 @@ mod tests {
         catalog::{McpCatalog, McpCatalogSource, McpServerInfo, McpTool},
         report::{McpReport, McpRequestLog, McpSessionLog, McpToolCallOutcome, source_label},
     };
+
+    /// bd-a5r2: `assess` reads `tool` and `policy_signals` from a report.
+    #[test]
+    fn an_mcp_report_names_its_tool_and_counts_what_policies_match() {
+        let catalog = McpCatalog {
+            server_info: McpServerInfo {
+                name: "demo".to_owned(),
+                version: "1.0.0".to_owned(),
+            },
+            tools: Vec::new(),
+            resources: Vec::new(),
+            prompts: Vec::new(),
+            security_schemes: Vec::new(),
+            required_auth_schemes: Vec::new(),
+            catalog_hash: "sha256:0".to_owned(),
+            source: McpCatalogSource::Manifest {
+                path: "mcp.json".to_owned(),
+            },
+        };
+        let mut session = McpSessionLog::default().summary();
+        session.request_count = 7;
+        session.refusal_count = 3;
+        session.tool_calls.unsupported = 2;
+        session
+            .protocol_versions
+            .unsupported_requested
+            .insert("1999-01-01".to_owned(), 4);
+
+        let rendered = McpReport::new(&catalog, session)
+            .render_json()
+            .expect("render");
+        let json: serde_json::Value = serde_json::from_str(&rendered).expect("JSON");
+        assert_eq!(json["tool"], "twinning");
+        assert_eq!(
+            json["policy_signals"],
+            json!({
+                "refusal_count": 3,
+                "request_count": 7,
+                "unsupported_protocol_requests": 4,
+                "unsupported_tool_calls": 2
+            })
+        );
+    }
 
     #[test]
     fn report_counts_catalog_executability_and_session_activity() {
