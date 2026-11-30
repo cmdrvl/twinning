@@ -78,6 +78,9 @@ pub struct RoutingConfig {
     pub policy: RoutingPolicy,
     pub base_prefix: Option<String>,
     pub server_variables: BTreeMap<String, String>,
+    /// `--include-path` patterns; the spec is cut down to them before it is loaded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub include_paths: Vec<String>,
 }
 
 impl Default for RoutingConfig {
@@ -86,6 +89,7 @@ impl Default for RoutingConfig {
             policy: RoutingPolicy::Auto,
             base_prefix: None,
             server_variables: BTreeMap::new(),
+            include_paths: Vec::new(),
         }
     }
 }
@@ -105,6 +109,7 @@ pub fn resolve_routing_config(
             .unwrap_or(RoutingPolicy::Auto),
         base_prefix: cli_base_prefix.or(extension_base_prefix),
         server_variables: BTreeMap::new(),
+        include_paths: Vec::new(),
     }
 }
 

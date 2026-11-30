@@ -60,7 +60,7 @@ use super::{
     seed::seed_from_spec,
     session::RestSessionIds,
     session_log::{RestRequestLog, RestSessionLog, RestSessionSummary, constraint_violation_kind},
-    spec::{RestCatalog, SecurityScheme, load_rest_catalog},
+    spec::{RestCatalog, SecurityScheme, load_rest_catalog_sliced},
     topology::build_spec_topology,
     xext::{ResponseStub, ResponseStubBody, resolve_auth_mode, x_twinning_refusal},
 };
@@ -303,7 +303,7 @@ fn rest_server_session(
 }
 
 fn build_shared_state(config: &RestConfig) -> RefusalResult<Arc<RestSharedState>> {
-    let catalog = load_rest_catalog(&config.spec_path)?;
+    let catalog = load_rest_catalog_sliced(&config.spec_path, &config.routing.include_paths)?;
     validate_selected_server_variables(&catalog, &config.server_variables)?;
     if config.strict {
         eprintln!("--strict response validation is not yet implemented");

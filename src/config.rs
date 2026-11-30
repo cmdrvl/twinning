@@ -136,7 +136,7 @@ pub fn rest_config_from_args(args: &crate::cli::RestArgs, json: bool) -> Refusal
     }
     let server_variables = parse_rest_server_variables(&args.server_variables)?;
 
-    Ok(RestConfig::from_parts(
+    let mut config = RestConfig::from_parts(
         RestConfigParts {
             spec_path,
             host: args.host.clone(),
@@ -153,7 +153,9 @@ pub fn rest_config_from_args(args: &crate::cli::RestArgs, json: bool) -> Refusal
             chaos: args.chaos,
         },
         json,
-    ))
+    );
+    config.routing.include_paths = args.include_paths.clone();
+    Ok(config)
 }
 
 #[cfg(feature = "rest")]
@@ -427,6 +429,8 @@ mod tests {
             server_variables: Vec::new(),
             auth_mode: None,
             chaos: None,
+            include_paths: Vec::new(),
+            export_sliced_spec: None,
         };
 
         let config = rest_config_from_args(&args, true).expect("config should build");
@@ -460,6 +464,8 @@ mod tests {
             server_variables: Vec::new(),
             auth_mode: None,
             chaos: None,
+            include_paths: Vec::new(),
+            export_sliced_spec: None,
         };
 
         let refusal = rest_config_from_args(&args, true).expect_err("mode should be refused");
@@ -485,6 +491,8 @@ mod tests {
             server_variables: Vec::new(),
             auth_mode: None,
             chaos: None,
+            include_paths: Vec::new(),
+            export_sliced_spec: None,
         };
 
         let refusal = rest_config_from_args(&args, true).expect_err("spec should be required");
@@ -509,6 +517,8 @@ mod tests {
             server_variables: Vec::new(),
             auth_mode: None,
             chaos: None,
+            include_paths: Vec::new(),
+            export_sliced_spec: None,
         };
 
         let config = rest_config_from_args(&args, true).expect("config should build");
@@ -533,6 +543,8 @@ mod tests {
             server_variables: Vec::new(),
             auth_mode: None,
             chaos: None,
+            include_paths: Vec::new(),
+            export_sliced_spec: None,
         };
 
         let config = rest_config_from_args(&args, false).expect("config should build");
@@ -557,6 +569,8 @@ mod tests {
             server_variables: Vec::new(),
             auth_mode: Some(RestAuthMode::Bypass),
             chaos: None,
+            include_paths: Vec::new(),
+            export_sliced_spec: None,
         };
 
         let config = rest_config_from_args(&args, false).expect("config should build");

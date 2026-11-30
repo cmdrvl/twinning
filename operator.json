@@ -21,7 +21,7 @@
     "binary": "twinning",
     "usage": [
       "twinning postgres [OPTIONS]",
-      "twinning rest --spec <FILE> [--host HOST] [--port PORT] [--run COMMAND | --serve] [--report FILE] [--canary FILE] [--routing POLICY] [--base-prefix PREFIX] [--auth-mode MODE] [--strict] [--json]",
+      "twinning rest --spec <FILE> [--host HOST] [--port PORT] [--run COMMAND | --serve] [--report FILE] [--canary FILE] [--routing POLICY] [--base-prefix PREFIX] [--auth-mode MODE] [--include-path PATH]... [--export-sliced-spec FILE] [--strict] [--json]",
       "twinning rest --spec <FILE> --json",
       "twinning mcp --server <COMMAND> [--json]",
       "twinning mcp --manifest <FILE> [--json]",
@@ -174,6 +174,18 @@
       "flag": "--auth-mode",
       "type": "string",
       "description": "REST auth shape mode override: shape (default) | bypass"
+    },
+    {
+      "name": "include_paths",
+      "flag": "--include-path",
+      "type": "string",
+      "description": "REST: keep only paths that start with these whole segments, and what they reference (repeatable)"
+    },
+    {
+      "name": "export_sliced_spec",
+      "flag": "--export-sliced-spec",
+      "type": "file_path",
+      "description": "REST: write the sliced spec (YAML for .yaml or .yml, else JSON) and exit"
     },
     {
       "name": "strict",

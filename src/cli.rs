@@ -276,6 +276,15 @@ pub struct RestArgs {
     #[arg(long)]
     pub strict: bool,
 
+    /// Keep only paths that start with these whole segments, and what they reference
+    /// (repeatable; replaces x-twinning.include-paths). A pattern that matches nothing refuses
+    #[arg(long = "include-path", value_name = "PREFIX_OR_TEMPLATE")]
+    pub include_paths: Vec<String>,
+
+    /// Write the sliced spec (YAML for .yaml or .yml, else JSON) and exit
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["run", "serve", "report", "canary"])]
+    pub export_sliced_spec: Option<PathBuf>,
+
     /// Routing policy override [default: auto]
     #[arg(long, value_enum)]
     pub routing: Option<RoutingPolicy>,

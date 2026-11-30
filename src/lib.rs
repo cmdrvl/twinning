@@ -60,6 +60,29 @@ pub fn run() -> Result<u8, Box<dyn std::error::Error>> {
     }
 
     #[cfg(feature = "rest")]
+    if let Some(cli::Command::Rest(args)) = &cli.command
+        && let Some(out) = &args.export_sliced_spec
+    {
+        let written = args
+            .spec
+            .as_deref()
+            .ok_or_else(|| Box::new(refusal::missing_rest_spec()))
+            .and_then(|spec| {
+                protocol::rest::slice::export_sliced_spec(spec, &args.include_paths, out)
+            });
+        return Ok(match written {
+            Ok(said) => {
+                print!("{said}");
+                0
+            }
+            Err(refusal) => {
+                print!("{}", refusal.render(cli.json)?);
+                2
+            }
+        });
+    }
+
+    #[cfg(feature = "rest")]
     if let Some(cli::Command::Rest(_args)) = &cli.command {
         let config = match config::rest_config_from_cli(&cli) {
             Ok(config) => config,

@@ -659,6 +659,17 @@ object with declared `properties` does not list is refused as `unknown_field`
 unless `additionalProperties` allows it, as on create routes; a missing required
 field is `missing_required_field` and an unreadable value `type_mismatch`.
 
+**Slicing a large spec.** `--include-path /v1/payment_intents` (repeatable, or
+`x-twinning.include-paths`; the flag replaces the list) keeps the paths that
+start with those whole segments, so not `/v1/payment_intents_archive`, with the
+components they reference and the security schemes they name. Webhooks, and
+response stubs of removed paths, are dropped. A pattern that matches nothing
+refuses with `E_REST_INCLUDE_PATH_NO_MATCH`, and a reference the slice would
+break with `E_REST_SLICE_REF`. `--export-sliced-spec out.json` writes the result
+(YAML for `.yaml` or `.yml`) and exits; the same input gives the same bytes. A
+sliced twin's `spec.hash` is of the sliced document. The 20 MB limit on the
+input file still applies.
+
 Use separate specs or thin spec overlays to model separate API scenarios for the
 same upstream service, such as happy path, no-match, malformed/error, and
 ambiguity twins. The OpenFIGI fixture at

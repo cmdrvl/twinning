@@ -16,7 +16,10 @@ use crate::{
     refusal::{RefusalEnvelope, RefusalResult},
 };
 
-use super::xext::{XTwinningExt, parse_x_twinning};
+use super::{
+    slice::slice_spec,
+    xext::{XTwinningExt, parse_x_twinning},
+};
 
 const MAX_RAW_SPEC_BYTES: usize = 20 * 1024 * 1024;
 const MAX_SEMANTIC_SPEC_BYTES: usize = 10 * 1024 * 1024;
@@ -286,6 +289,22 @@ pub struct SchemaObject {
 }
 
 pub fn load_rest_catalog(path: &Path) -> RefusalResult<RestCatalog> {
+    load_rest_catalog_sliced(path, &[])
+}
+
+/// Loads the spec, cut down first where `include`, or else the spec's own
+/// `x-twinning.include-paths`, names paths (see [`super::slice`]). A sliced catalog's hash
+/// is of the sliced document.
+pub fn load_rest_catalog_sliced(path: &Path, include: &[String]) -> RefusalResult<RestCatalog> {
+    let raw = read_raw_spec(path)?;
+    let source = path.display().to_string();
+    match slice_spec(&raw, &source, include)? {
+        Some(sliced) => parse_rest_catalog_bytes(&sliced.bytes, source),
+        None => parse_rest_catalog_bytes(&raw, source),
+    }
+}
+
+pub(super) fn read_raw_spec(path: &Path) -> RefusalResult<Vec<u8>> {
     let metadata = fs::metadata(path).map_err(|error| Box::new(refusal_io_read(path, &error)))?;
     if metadata.len() > MAX_RAW_SPEC_BYTES as u64 {
         return Err(Box::new(openapi_refusal(
@@ -304,8 +323,7 @@ pub fn load_rest_catalog(path: &Path) -> RefusalResult<RestCatalog> {
         )));
     }
 
-    let raw = fs::read(path).map_err(|error| Box::new(refusal_io_read(path, &error)))?;
-    parse_rest_catalog_bytes(&raw, path.display().to_string())
+    fs::read(path).map_err(|error| Box::new(refusal_io_read(path, &error)))
 }
 
 pub fn parse_rest_catalog_bytes(
@@ -372,7 +390,10 @@ fn enforce_semantic_spec_size(raw_value: &serde_yaml::Value, source: &str) -> Re
     Ok(())
 }
 
-fn parse_openapi_raw_value(raw_spec: &[u8], source: &str) -> RefusalResult<serde_yaml::Value> {
+pub(super) fn parse_openapi_raw_value(
+    raw_spec: &[u8],
+    source: &str,
+) -> RefusalResult<serde_yaml::Value> {
     match serde_yaml::from_slice(raw_spec) {
         Ok(value) => Ok(value),
         Err(error) if should_retry_oversized_yaml_integer(&error) => {
@@ -1845,7 +1866,7 @@ fn refusal_io_read(path: &Path, error: &std::io::Error) -> RefusalEnvelope {
     )
 }
 
-fn openapi_refusal(
+pub(super) fn openapi_refusal(
     code: impl Into<String>,
     message: impl Into<String>,
     detail: JsonValue,

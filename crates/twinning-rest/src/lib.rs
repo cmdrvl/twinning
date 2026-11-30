@@ -19,6 +19,7 @@ pub mod routes;
 pub mod seed;
 pub mod session;
 pub mod session_log;
+pub mod slice;
 pub mod spec;
 pub mod topology;
 pub mod xext;
