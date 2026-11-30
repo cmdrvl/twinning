@@ -12,7 +12,7 @@
     "url": "https://github.com/cmdrvl/twinning/issues"
   },
   "author": "CMD+RVL <engineering@cmdrvl.com>",
-  "keywords": ["mcp", "twin", "postgres", "openapi", "snowflake", "testing", "agents"],
+  "keywords": ["mcp", "twin", "postgres", "openapi", "testing", "agents"],
   "mcpName": "com.cmdrvl/twinning",
   "bin": {
     "twinning-mcp": "bin/twinning-mcp.js"
