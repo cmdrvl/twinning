@@ -645,6 +645,11 @@ request reaches a non-materialized route, `request_valid: true` only means the
 request matched the declared request schema. It does not mean side effects were
 modeled or persisted.
 
+`POST /<collection>/{id}` is an update, as `PATCH` is, when it declares a
+request body and its success response is the resource at that path: only the
+fields sent change. An action path such as `/{id}/confirm`, or a `POST` on an
+item that answers with something else, stays unsupported.
+
 Form bodies get the same check against
 `requestBody.content.application/x-www-form-urlencoded.schema`, before a stub or
 a route refusal can answer (0.7.2 let a stub answer without it). Values are text,

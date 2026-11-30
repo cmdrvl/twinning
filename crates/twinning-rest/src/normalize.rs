@@ -367,7 +367,8 @@ fn normalize_update(
     validate_inline_request_body_schema(route, &object, matches!(request.method, Method::Put))?;
     validate_present_fields_for_request_resource(route, resource, request_resource, &object)?;
     let mode = match request.method {
-        Method::Patch => BodyMode::PresentFields,
+        // A `POST` on an item changes the fields it sends, as a `PATCH` does.
+        Method::Patch | Method::Post => BodyMode::PresentFields,
         Method::Put => {
             let inline_request_schema = uses_inline_request_body_schema(route);
             if !inline_request_schema {

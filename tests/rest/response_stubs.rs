@@ -304,6 +304,173 @@ fn a_form_body_is_validated_before_a_response_stub_answers() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Stripe's shape: `POST /<collection>/{id}` updates, beside an action verb and a
+/// `POST /<collection>/{id}` that returns something else.
+fn post_update_spec() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempdir().expect("tempdir");
+    let spec_path = dir.path().join("post-update.yaml");
+    fs::write(
+        &spec_path,
+        r##"
+openapi: 3.0.3
+info: { title: Post updates, version: "1.0" }
+components:
+  schemas:
+    intent:
+      type: object
+      required: [id, amount]
+      properties:
+        id: { type: string }
+        amount: { type: integer }
+        note: { type: string }
+    report:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string }
+        total: { type: integer }
+paths:
+  /intents:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [id, amount]
+              additionalProperties: false
+              properties:
+                id: { type: string }
+                amount: { type: integer }
+                note: { type: string }
+      responses:
+        "200":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/intent" }
+  /intents/{intent}:
+    get:
+      parameters:
+        - { in: path, name: intent, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: One.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/intent" }
+    post:
+      parameters:
+        - { in: path, name: intent, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                amount: { type: integer }
+                note: { type: string }
+      responses:
+        "200":
+          description: Updated.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/intent" }
+  /intents/{intent}/confirm:
+    post:
+      parameters:
+        - { in: path, name: intent, required: true, schema: { type: string } }
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema: { type: object, properties: { note: { type: string } } }
+      responses:
+        "200":
+          description: Confirmed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/intent" }
+  /reports/{report}:
+    get:
+      parameters:
+        - { in: path, name: report, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: One.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/report" }
+    post:
+      parameters:
+        - { in: path, name: report, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema: { type: object, properties: { note: { type: string } } }
+      responses:
+        "200":
+          description: Returns another resource, so this is not an update.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/intent" }
+"##,
+    )
+    .expect("write spec");
+    (dir, spec_path)
+}
+
+#[test]
+fn post_on_an_item_updates_it_when_the_response_is_that_item() {
+    let (_dir, spec_path) = post_update_spec();
+    let server = start_embedded_server(test_config(spec_path)).expect("start server");
+    let send = |method: &str, path: &str, body: &str| {
+        request(
+            server.addr(),
+            method,
+            path,
+            &[("Content-Type", "application/x-www-form-urlencoded")],
+            body,
+        )
+    };
+    let json = |response: &HttpResponse| -> Value {
+        serde_json::from_str(&response.body).unwrap_or(Value::Null)
+    };
+
+    let created = send("POST", "/intents", "id=pi_1&amount=10&note=first");
+    assert!(created.status < 300, "{} {}", created.status, created.body);
+
+    let updated = send("POST", "/intents/pi_1", "amount=25");
+    assert_eq!(updated.status, 200, "{}", updated.body);
+    // A partial update: the field not sent is kept.
+    let read = json(&send("GET", "/intents/pi_1", ""));
+    assert_eq!(
+        (&read["amount"], &read["note"]),
+        (&Value::from(25), &Value::from("first")),
+        "{read}"
+    );
+
+    let unknown = send("POST", "/intents/pi_1", "amount=1&gone=2");
+    assert_eq!(unknown.status, 422, "{}", unknown.body);
+    assert_eq!(json(&unknown)["code"], "unknown_field", "{}", unknown.body);
+
+    // An action verb and a differently shaped answer stay unsupported.
+    for path in ["/intents/pi_1/confirm", "/reports/r1"] {
+        let response = send("POST", path, "note=x");
+        assert_eq!(response.status, 501, "{path}: {}", response.body);
+        assert_eq!(
+            json(&response)["code"],
+            "unsupported_shape",
+            "{path}: {}",
+            response.body
+        );
+    }
+    server.shutdown().expect("shutdown server");
+}
+
 fn openfigi_stub_fixture_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")

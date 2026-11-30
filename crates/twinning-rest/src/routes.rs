@@ -689,7 +689,7 @@ fn route_entry(
         response_fields: Vec::new(),
         pagination: None,
     };
-    let mut classification = classify_route(RouteClassifyInput {
+    let input = RouteClassifyInput {
         catalog: context.catalog,
         path,
         method,
@@ -701,7 +701,21 @@ fn route_entry(
         response_body_shape,
         inline_response_target: inline_response_target.as_ref(),
         draft: &draft,
-    });
+    };
+    let mut classification = classify_route(input);
+    if matches!(classification.kind, RouteKind::Refusal { .. })
+        && request_body_declared
+        && let Some(update) = item_post_update(
+            input,
+            response_resource_name.as_deref().or_else(|| {
+                inline_response_target
+                    .as_ref()
+                    .map(|target| target.resource_name.as_str())
+            }),
+        )
+    {
+        classification = update;
+    }
     if let Some(request_body_refusal) =
         unsupported_request_body_refusal(context.catalog, operation, path, method)
     {
@@ -854,6 +868,32 @@ fn strip_base_prefix_pattern(
         .then(|| PathPattern {
             segments: pattern.segments[prefix_pattern.segments.len()..].to_vec(),
         })
+}
+
+/// `POST /<collection>/{id}` as an update, as Stripe writes one (bd-p5u4). Only where the
+/// path ends in a collection and its id, the route would be an update had it been a `PATCH`,
+/// and its success response is the resource being updated. A path ending in an action verb,
+/// such as `/{id}/confirm`, does not end in an id.
+fn item_post_update(
+    input: RouteClassifyInput<'_>,
+    response_resource_name: Option<&str>,
+) -> Option<Classification> {
+    if input.method != Method::Post
+        || !matches!(
+            input.pattern.segments.as_slice(),
+            [.., PathSegment::Literal(_), PathSegment::Param(_)]
+        )
+    {
+        return None;
+    }
+    let as_patch = classify_route(RouteClassifyInput {
+        method: Method::Patch,
+        ..input
+    });
+    (as_patch.kind == RouteKind::Update
+        && response_resource_name.is_some()
+        && as_patch.effective_resource_name.as_deref() == response_resource_name)
+        .then_some(as_patch)
 }
 
 fn classify_route(input: RouteClassifyInput<'_>) -> Classification {
