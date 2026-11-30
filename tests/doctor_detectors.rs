@@ -356,7 +356,11 @@ fn run_once_child_failure_fixture_preserves_metadata() -> Result<(), String> {
         "exit 7",
         "--json",
     ]);
-    assert_success(&output)?;
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "a failed child fails the run"
+    );
 
     let json = stdout_json(&output);
     assert_eq!(json["outcome"], "FAIL");

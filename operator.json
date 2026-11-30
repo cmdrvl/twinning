@@ -253,7 +253,7 @@
       "domain": "positive"
     },
     "1": {
-      "meaning": "VIOLATIONS (embedded verify failed in run_once), a failed rest --canary assertion, or twin-pair proof FAIL",
+      "meaning": "VIOLATIONS (embedded verify failed in run_once), a failed --run child in any engine, a failed rest --canary assertion, or twin-pair proof FAIL",
       "domain": "negative"
     },
     "2": {

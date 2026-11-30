@@ -178,7 +178,7 @@ fn run_inner(config: SnowflakeConfig) -> RefusalResult<Execution> {
     }
 
     Ok(Execution {
-        exit_code: 0,
+        exit_code: u8::from(child_report.failed()),
         stdout,
     })
 }

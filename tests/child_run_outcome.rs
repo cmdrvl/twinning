@@ -1,10 +1,9 @@
 //! bd-98je, bd-w32d: `rest --run`, `snowflake --run` and `mcp --run` must not say PASS when
 //! the child failed.
 //!
-//! As the Postgres twin does, the outcome becomes FAIL and the child's result is kept, while
-//! twinning's own exit code stays in its usual domain: a failed child alone still exits 0
-//! (docs/PLAN_TWINNING.md, `--run` mode semantics). None of the three has a child timeout, so
-//! `timed_out` has no true case to test here.
+//! As the Postgres twin does, the outcome becomes FAIL, the child's result is kept and
+//! twinning exits 1 (bd-r0k2; docs/PLAN_TWINNING.md, `--run` mode semantics). None of the
+//! three has a child timeout, so `timed_out` has no true case to test here.
 
 #![cfg(all(unix, any(feature = "rest", feature = "snowflake", feature = "mcp")))]
 
@@ -98,8 +97,8 @@ fn assert_failed_child_is_reported(mode: &str, summary_version: &str, report_ver
     for (child, exit_code, signal) in FAILED_CHILDREN {
         let finished = run(mode, child, true);
 
-        // Unchanged, as for the Postgres twin: the child does not move twinning's exit code.
-        assert_eq!(finished.exit_code, Some(0), "{child}: {}", finished.stdout);
+        // A script that checks only the exit code sees the failure.
+        assert_eq!(finished.exit_code, Some(1), "{child}: {}", finished.stdout);
         let summary = finished.summary();
         assert_eq!(summary["version"], summary_version);
         assert_eq!(summary["outcome"], "FAIL", "{child}: {summary}");
@@ -171,7 +170,7 @@ fn rest_run_without_a_report_still_says_fail_for_a_failed_child() {
         report: Value::Null,
     };
 
-    assert_eq!(finished.exit_code, Some(0), "{}", finished.stdout);
+    assert_eq!(finished.exit_code, Some(1), "{}", finished.stdout);
     assert_eq!(finished.summary()["outcome"], "FAIL", "{}", finished.stdout);
 }
 
@@ -182,7 +181,7 @@ fn things_was_called() -> Value {
 }
 
 /// A failed canary fails the report, so the summary must not say PASS, whatever the child did.
-/// Since bd-ocu0 a failed canary also exits 1; a failed child alone still does not.
+/// A failed canary exits 1 (bd-ocu0), whether or not the child failed too.
 #[cfg(feature = "rest")]
 #[test]
 fn rest_run_summary_says_fail_when_a_canary_fails_the_report() {
@@ -321,9 +320,18 @@ fn mcp_run_without_a_report_still_says_fail_for_a_failed_child() {
             report: Value::Null,
         };
 
-        assert_eq!(finished.exit_code, Some(0), "{child}: {}", finished.stdout);
+        let (expected, own_exit) = if exit_code == Some(0) {
+            ("PASS", 0)
+        } else {
+            ("FAIL", 1)
+        };
+        assert_eq!(
+            finished.exit_code,
+            Some(own_exit),
+            "{child}: {}",
+            finished.stdout
+        );
         let summary = finished.summary();
-        let expected = if exit_code == Some(0) { "PASS" } else { "FAIL" };
         assert_eq!(summary["outcome"], expected, "{child}: {summary}");
         assert_eq!(summary["child"]["exit_code"], json!(exit_code), "{child}");
         assert_eq!(summary["child"]["signal"], json!(signal), "{child}");

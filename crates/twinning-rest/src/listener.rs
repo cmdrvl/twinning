@@ -155,10 +155,9 @@ fn run_inner(config: RestConfig) -> RefusalResult<Execution> {
     let canary = evaluate_canary(canary.as_ref(), &state)?;
     write_rest_report_if_requested(&config, &state, Some(&child_report), canary.clone())?;
     let canary_failure = canary.filter(|canary| canary.failed > 0);
-    // A failed canary fails the run, with or without --report. A failed child alone still
-    // exits 0.
+    // A failed canary or a failed child fails the run, with or without --report.
     let failed = child_report.failed() || canary_failure.is_some();
-    let exit_code = u8::from(canary_failure.is_some());
+    let exit_code = u8::from(failed);
 
     let mut stdout = format!(
         "REST twin child command completed: exit_code={:?} signal={:?} timed_out=false\n",

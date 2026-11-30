@@ -661,12 +661,13 @@ fn verify_outcome(verify: Option<&serde_json::Value>) -> Option<&str> {
         .and_then(serde_json::Value::as_str)
 }
 
-/// As standalone verify: 2 for a refusal, 1 for a failed check.
-fn execution_exit_domain(_run: Option<&RunReport>, verify_outcome: Option<&str>) -> u8 {
+/// 2 for a refused check, as standalone verify; else 1 for a failed check or a failed
+/// `--run` child.
+fn execution_exit_domain(run: Option<&RunReport>, verify_outcome: Option<&str>) -> u8 {
     match verify_outcome {
         Some("REFUSAL") => 2,
         Some("FAIL") => 1,
-        _ => 0,
+        _ => u8::from(run.is_some_and(RunReport::failed)),
     }
 }
 
@@ -1482,7 +1483,7 @@ sock.close()
     }
 
     #[test]
-    fn exit_domain_keeps_child_failures_in_run_metadata_not_process_exit() {
+    fn exit_domain_fails_a_failed_child_and_a_refusal_outranks_it() {
         let success = RunReport {
             command: String::from("python extract.py"),
             exit_code: Some(0),
@@ -1502,14 +1503,24 @@ sock.close()
             timed_out: true,
         };
 
-        for (verify, exit) in [
-            (None, 0),
-            (Some("PASS"), 0),
-            (Some("FAIL"), 1),
-            (Some("REFUSAL"), 2),
+        // What the checks say, then the exit with no failed child and with one.
+        for (verify, clean, failed) in [
+            (None, 0, 1),
+            (Some("PASS"), 0, 1),
+            (Some("FAIL"), 1, 1),
+            (Some("REFUSAL"), 2, 2),
         ] {
-            for run in [None, Some(&success), Some(&child_failure), Some(&timeout)] {
-                assert_eq!(execution_exit_domain(run, verify), exit, "{verify:?}");
+            for (run, exit) in [
+                (None, clean),
+                (Some(&success), clean),
+                (Some(&child_failure), failed),
+                (Some(&timeout), failed),
+            ] {
+                assert_eq!(
+                    execution_exit_domain(run, verify),
+                    exit,
+                    "{verify:?} {run:?}"
+                );
             }
         }
     }

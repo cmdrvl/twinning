@@ -113,7 +113,7 @@ fn bootstrap_exit_domain_stays_zero_for_ready_and_two_for_current_bootstrap_refu
 }
 
 #[test]
-fn run_mode_keeps_child_failures_in_report_but_process_exit_stays_zero() {
+fn run_mode_reports_a_child_failure_and_exits_1_without_a_refusal() {
     let dir = tempdir().expect("tempdir");
     let schema_path = write_schema(dir.path());
     let schema = schema_path.to_str().expect("schema path");
@@ -123,8 +123,8 @@ fn run_mode_keeps_child_failures_in_report_but_process_exit_stays_zero() {
     ]);
 
     assert_eq!(
-        run_mode.exit_code, 0,
-        "child failure should stay in run metadata, not become a process-level refusal: stdout={}, stderr={}",
+        run_mode.exit_code, 1,
+        "a child failure fails the run, and is not a process-level refusal: stdout={}, stderr={}",
         run_mode.stdout, run_mode.stderr
     );
     assert!(

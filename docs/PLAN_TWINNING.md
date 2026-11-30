@@ -231,8 +231,10 @@ Interactive mode semantics:
   freezes the final committed state, runs verify if configured, writes the
   report/snapshot outputs, and then exits.
 - Child-command failure does not create a second exit-code taxonomy for
-  `twinning`; it is reported in the final artifact metadata, while `twinning`
-  still exits via the `0` / `1` / `2` domain contract above.
+  `twinning`: a child that did not exit 0, was ended by a signal or timed out
+  makes the outcome `FAIL` and `twinning` exits `1`, and it is reported in the
+  final artifact metadata. A refusal, exit `2`, outranks it. The child's own
+  exit code is never passed through. This holds for every engine's `--run`.
 
 Visibility rules:
 

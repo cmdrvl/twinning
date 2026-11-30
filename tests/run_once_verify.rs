@@ -502,14 +502,14 @@ fn the_human_view_says_refusal() {
 }
 
 /// Guard, true before and after bd-0yjb: passing and failing checks behave as they did,
-/// including that a failed child alone does not change the exit code.
+/// and a failed child alone exits 1 (bd-r0k2).
 #[test]
 fn passing_and_failing_checks_keep_their_outcomes_and_exit_codes() {
     let passing = r#"{ "op": "not_null", "binding": "public.deals", "columns": ["deal_id"] }"#;
     for (check, serve, then, outcome, exit_code) in [
         (passing, false, "", "PASS", 0),
         (passing, true, "", "PASS", 0),
-        (passing, false, "; exit 7", "FAIL", 0),
+        (passing, false, "; exit 7", "FAIL", 1),
         (FAILING_PREDICATE, false, "", "FAIL", 1),
         (FAILING_PREDICATE, true, "", "FAIL", 1),
         (FAILING_PREDICATE, false, "; exit 7", "FAIL", 1),

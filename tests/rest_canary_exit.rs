@@ -293,10 +293,10 @@ fn a_passing_canary_leaves_the_output_as_it_was() {
     }
 }
 
-/// The exit code of a failed child alone is not part of this change.
+/// A failed child exits 1 (bd-r0k2), with a passing canary or a failing one.
 #[test]
-fn a_failed_child_alone_still_exits_0_and_a_failed_canary_still_exits_1() {
-    for (canary, code) in [(passing(), 0), (failing(), 1)] {
+fn a_failed_child_exits_1_whether_or_not_the_canary_passes() {
+    for (canary, code) in [(passing(), 1), (failing(), 1)] {
         for report in [true, false] {
             let twin = Twin::new();
             let child = format!("{CALL}; exit 7");

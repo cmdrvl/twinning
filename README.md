@@ -707,11 +707,14 @@ Exit codes:
 | Exit | Meaning |
 |------|---------|
 | `0` | clean bootstrap, or `run_once` / `--serve` completion where embedded verify neither failed nor refused; `proof twin-pair` (and `orchestrate`) with outcome `PASS` |
-| `1` | live finalization completed but embedded verify reported `FAIL`; a failed `rest --canary` assertion; `proof twin-pair` (and `orchestrate`) with outcome `FAIL` (the report is still written) |
+| `1` | live finalization completed but embedded verify reported `FAIL`; a failed `--run` child; a failed `rest --canary` assertion; `proof twin-pair` (and `orchestrate`) with outcome `FAIL` (the report is still written) |
 | `2` | refusal / bootstrap failure / CLI error, including an embedded verify check that was refused |
 
-A failed `--run` child does not by itself change the exit code: it is in the
-report's `run` section, and the top-level outcome is `FAIL`.
+**A failed `--run` child exits `1`** (it did not exit 0, or a signal ended it).
+It is in the report's `run` section, and the top-level outcome is `FAIL`. The
+child's own exit code is not passed through, so a child that exits `2` is not
+mistaken for a refusal. **This changed after 0.7.2, which exited `0`:** a script
+that expects success after a failing command must change.
 
 When embedded verify refuses to evaluate a rule (`verify.outcome` is `REFUSAL`),
 the check was never made, so the run is not a success: the top-level outcome is
@@ -728,14 +731,13 @@ When more than one thing goes wrong:
 2. A refused embedded check: exit `2`, outcome `REFUSAL`, whatever the child or
    other rules did.
 3. A failing check: exit `1`, outcome `FAIL`.
-4. A failed child alone: exit `0`, outcome `FAIL`.
+4. A failed child alone: exit `1`, outcome `FAIL`.
 
-`rest --run`, `snowflake --run` and `mcp --run` treat a failed child the same way
-(it did not exit 0, or a signal ended it). The `*-run.v0` summary on stdout and
-the `--report` file both say `FAIL`, and the report records the child under `run`,
-which is there only when it failed. The exit code stays `0`, so read the outcome,
-not just the exit code. These three give the child no time limit: `timed_out` is
-always `false`, and a child that never ends keeps `twinning` running.
+`rest --run`, `snowflake --run` and `mcp --run` treat a failed child the same way.
+The `*-run.v0` summary on stdout and the `--report` file both say `FAIL`, the
+report records the child under `run`, which is there only when it failed, and the
+exit code is `1`. These three give the child no time limit: `timed_out` is always
+`false`, and a child that never ends keeps `twinning` running.
 
 ### REST and MCP reports in `assess`
 
