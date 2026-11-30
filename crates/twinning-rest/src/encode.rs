@@ -624,6 +624,7 @@ mod tests {
                 request_body_schema_present: false,
                 request_body_schema: None,
                 request_body_json_schema: None,
+                request_body_form_schema: None,
                 request_schema_ref: None,
                 request_resource_name: None,
                 response_schema_ref: Some(String::from("#/components/schemas/File")),

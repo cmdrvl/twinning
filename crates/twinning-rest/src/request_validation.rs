@@ -4,6 +4,7 @@ use axum::http::{HeaderMap, header};
 use serde_json::Value as JsonValue;
 
 use super::{
+    form_validation::validate_form_body,
     normalize::RestRefusal,
     routes::RouteEntry,
     spec::{RestCatalog, SchemaObject},
@@ -158,7 +159,15 @@ pub fn validate_json_request_body(
     match request_body_content_type(headers, route)? {
         RequestBodyContentType::Json => {}
         RequestBodyContentType::FormUrlencoded => {
-            return Ok(RequestValidationOutcome::NonJsonContentType);
+            let Some(schema) = route.request_body_form_schema.as_ref() else {
+                return Ok(RequestValidationOutcome::NonJsonContentType);
+            };
+            validate_form_body(catalog, schema, &route.resource_name, body)?;
+            return Ok(RequestValidationOutcome::Valid {
+                schema: schema.reference.clone().unwrap_or_else(|| {
+                    String::from("<inline requestBody application/x-www-form-urlencoded schema>")
+                }),
+            });
         }
     }
 

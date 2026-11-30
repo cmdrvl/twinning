@@ -7,6 +7,7 @@ pub mod auth;
 pub mod canary;
 pub mod config;
 pub mod encode;
+mod form_validation;
 pub mod listener;
 #[cfg(feature = "mcp")]
 pub mod mcp;

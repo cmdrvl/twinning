@@ -645,6 +645,15 @@ request reaches a non-materialized route, `request_valid: true` only means the
 request matched the declared request schema. It does not mean side effects were
 modeled or persisted.
 
+Form bodies get the same check against
+`requestBody.content.application/x-www-form-urlencoded.schema`, before a stub or
+a route refusal can answer (0.7.2 let a stub answer without it). Values are text,
+so `10` satisfies an integer. Bracketed keys build objects and arrays
+(`a[b]`, `a[]`, `a[0][b]`), and a repeated key is an array. A field that an
+object with declared `properties` does not list is refused as `unknown_field`
+unless `additionalProperties` allows it, as on create routes; a missing required
+field is `missing_required_field` and an unreadable value `type_mismatch`.
+
 Use separate specs or thin spec overlays to model separate API scenarios for the
 same upstream service, such as happy path, no-match, malformed/error, and
 ambiguity twins. The OpenFIGI fixture at

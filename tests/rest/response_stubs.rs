@@ -138,6 +138,172 @@ x-twinning:
     (dir, spec_path)
 }
 
+/// A form-encoded create route, shaped like Stripe's, with a stub that matches any body.
+fn form_stub_spec() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempdir().expect("tempdir");
+    let spec_path = dir.path().join("form-stubs.yaml");
+    fs::write(
+        &spec_path,
+        r##"
+openapi: 3.0.3
+info: { title: Form stubs, version: "1.0" }
+paths:
+  /payment_intents:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [amount, currency]
+              additionalProperties: false
+              properties:
+                amount: { type: integer }
+                currency: { type: string }
+                capture: { type: boolean }
+                expand:
+                  type: array
+                  items: { type: string }
+                items:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: false
+                    properties:
+                      price: { type: string }
+                      quantity: { type: integer }
+                metadata:
+                  anyOf:
+                    - type: object
+                      additionalProperties: { type: string }
+                    - type: string
+                      enum: [""]
+                shipping:
+                  type: object
+                  required: [name]
+                  properties:
+                    name: { type: string }
+      responses:
+        "200":
+          description: Created.
+          content:
+            application/json:
+              schema: { type: object }
+x-twinning:
+  response-stubs:
+    - id: intent_stub
+      method: POST
+      path: /payment_intents
+      status: 200
+      body:
+        stubbed: true
+"##,
+    )
+    .expect("write spec");
+    (dir, spec_path)
+}
+
+#[test]
+fn a_form_body_is_validated_before_a_response_stub_answers() {
+    let (_dir, spec_path) = form_stub_spec();
+    let server = start_embedded_server(test_config(spec_path)).expect("start server");
+    let post = |body: &str| {
+        request(
+            server.addr(),
+            "POST",
+            "/payment_intents",
+            &[("Content-Type", "application/x-www-form-urlencoded")],
+            body,
+        )
+    };
+
+    let mut wrong = Vec::new();
+    // Refused: the body, the status, and the code and field in the refusal.
+    for (body, status, code, field) in [
+        (
+            "amount=2000&currency=usd&payment_method_types[]=card",
+            422,
+            "unknown_field",
+            "payment_method_types",
+        ),
+        (
+            "amount=2000&currency=usd&nope=1",
+            422,
+            "unknown_field",
+            "nope",
+        ),
+        (
+            "amount=2000&currency=usd&items[0][color]=red",
+            422,
+            "unknown_field",
+            "items.0.color",
+        ),
+        (
+            "amount=2000&currency=usd&shipping[name]=A&shipping[extra]=B",
+            422,
+            "unknown_field",
+            "shipping.extra",
+        ),
+        ("amount=2000", 422, "missing_required_field", "currency"),
+        (
+            "amount=2000&currency=usd&shipping[phone]=1",
+            422,
+            "unknown_field",
+            "shipping.phone",
+        ),
+        ("amount=ten&currency=usd", 400, "type_mismatch", "amount"),
+        (
+            "amount=2000&currency=usd&capture=maybe",
+            400,
+            "type_mismatch",
+            "capture",
+        ),
+        (
+            "amount=2000&currency=usd&items[0][quantity]=two",
+            400,
+            "type_mismatch",
+            "items.0.quantity",
+        ),
+        (
+            "amount=2000&amount=3000&currency=usd",
+            400,
+            "type_mismatch",
+            "amount",
+        ),
+        (
+            "amount=2000&currency=usd&metadata=x",
+            400,
+            "type_mismatch",
+            "metadata",
+        ),
+    ] {
+        let response = post(body);
+        let said: Value = serde_json::from_str(&response.body).unwrap_or(Value::Null);
+        if response.status != status || said["code"] != code || said["field"] != field {
+            wrong.push(format!("{body}: {} {}", response.status, response.body));
+        }
+    }
+    // Valid: the stub answers.
+    for body in [
+        "amount=2000&currency=usd",
+        "amount=2000&currency=usd&capture=false",
+        "amount=2000&currency=usd&expand[]=a&expand[]=b",
+        "amount=2000&currency=usd&expand=a",
+        "amount=2000&currency=usd&items[0][price]=p1&items[0][quantity]=2&items[1][price]=p2",
+        "amount=2000&currency=usd&metadata[order]=7&metadata[note]=a+b",
+        "amount=2000&currency=usd&metadata=",
+        "amount=2000&currency=usd&shipping%5Bname%5D=A",
+    ] {
+        let response = post(body);
+        if response.status != 200 || !response.body.contains("\"stubbed\"") {
+            wrong.push(format!("{body}: {} {}", response.status, response.body));
+        }
+    }
+    server.shutdown().expect("shutdown server");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 fn openfigi_stub_fixture_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")

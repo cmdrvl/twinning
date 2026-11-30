@@ -2090,7 +2090,7 @@ fn camel_or_pascal_to_snake_case(value: &str) -> String {
     output.trim_matches('_').to_owned()
 }
 
-fn parse_query(query: &str) -> Vec<(String, String)> {
+pub(super) fn parse_query(query: &str) -> Vec<(String, String)> {
     query
         .split('&')
         .filter(|part| !part.is_empty())
@@ -2423,6 +2423,7 @@ paths: {}
             request_body_schema_present: false,
             request_body_schema: None,
             request_body_json_schema: None,
+            request_body_form_schema: None,
             request_schema_ref: None,
             request_resource_name: None,
             response_schema_ref: None,
@@ -2554,6 +2555,7 @@ paths: {}
             request_body_schema_present: true,
             request_body_schema: None,
             request_body_json_schema: None,
+            request_body_form_schema: None,
             request_schema_ref: Some(schema_ref.to_owned()),
             request_resource_name: Some(request_resource_name.to_owned()),
             response_schema_ref: Some(String::from("#/components/schemas/Todo")),
@@ -4086,6 +4088,7 @@ properties:
             request_body_schema_present: false,
             request_body_schema: None,
             request_body_json_schema: None,
+            request_body_form_schema: None,
             request_schema_ref: None,
             request_resource_name: None,
             response_schema_ref: None,

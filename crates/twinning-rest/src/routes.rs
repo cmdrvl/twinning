@@ -217,6 +217,8 @@ pub struct RouteEntry {
     pub request_body_schema_present: bool,
     pub request_body_schema: Option<SchemaObject>,
     pub request_body_json_schema: Option<SchemaObject>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_body_form_schema: Option<SchemaObject>,
     pub request_schema_ref: Option<String>,
     pub request_resource_name: Option<String>,
     pub response_schema_ref: Option<String>,
@@ -640,6 +642,9 @@ fn route_entry(
     let request_body_json_schema = resolved_request_body
         .and_then(request_body_json_schema)
         .cloned();
+    let request_body_form_schema = resolved_request_body
+        .and_then(request_body_form_urlencoded_schema)
+        .cloned();
     let request_body_schema = request_body_schema(context.catalog, operation).cloned();
     let request_body_schema_present = request_body_schema.is_some();
     let request_schema_ref = request_body_schema.as_ref().and_then(schema_ref);
@@ -669,6 +674,7 @@ fn route_entry(
         request_body_schema_present,
         request_body_schema: request_body_schema.clone(),
         request_body_json_schema: request_body_json_schema.clone(),
+        request_body_form_schema: request_body_form_schema.clone(),
         request_schema_ref: request_schema_ref.clone(),
         request_resource_name: request_resource_name.clone(),
         response_schema_ref: response_schema_ref.clone(),
@@ -791,6 +797,7 @@ fn route_entry(
             request_body_schema_present,
             request_body_schema,
             request_body_json_schema,
+            request_body_form_schema,
             request_schema_ref,
             request_resource_name,
             response_schema_ref,
