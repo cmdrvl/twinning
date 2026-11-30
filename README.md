@@ -746,14 +746,55 @@ report records the child under `run`, which is there only when it failed, and th
 exit code is `1`. These three give the child no time limit: `timed_out` is always
 `false`, and a child that never ends keeps `twinning` running.
 
+### MCP response stubs
+
+`twinning mcp` can replay responses you captured. Declare them in the manifest
+as `response_stubs` (or `x-twinning.response-stubs`), or pass a JSON file with
+the same key as `--stubs <FILE>`:
+
+```json
+{
+  "response_stubs": [
+    { "id": "loan-7", "tool": "get_loan", "arguments_equals": { "id": "7" },
+      "content": [{ "type": "text", "text": "..." }],
+      "structuredContent": { "id": "7" } },
+    { "id": "loan-missing", "tool": "get_loan",
+      "content": [{ "type": "text", "text": "no such loan" }], "isError": true },
+    { "id": "deal-1", "resource": "file:///deals/1",
+      "contents": [{ "uri": "file:///deals/1", "text": "..." }] }
+  ]
+}
+```
+
+- A `tools/call` is first checked against the tool's `inputSchema`. Invalid
+  arguments fail even when a stub would match, and so does a schema that uses a
+  keyword the twin cannot check (for example `$ref`, `anyOf`, `pattern` or
+  `format`): such a tool cannot be stubbed.
+- A stub with `arguments_equals` answers a call with exactly those arguments
+  (key order does not matter; `2` and `2.0` differ). A tool stub without it
+  answers every other valid call.
+- A resource stub matches its URI exactly. The URI must be a listed resource, or
+  continue the literal start of a listed `uriTemplate`.
+- A call no stub matches behaves as it would without stubs.
+- The stubbed result is returned as written. It is not checked against the
+  tool's `outputSchema`.
+- A stub that cannot be served as written stops startup with
+  `E_MCP_RESPONSE_STUB`.
+
+The report counts hits by id in `session.response_stubs`. Stubbed calls and
+refused arguments are not counted in `session.tool_calls`. Stubs do not change
+`catalog_hash`.
+
 ### REST and MCP reports in `assess`
 
 `twinning.rest-report.v0` and `twinning.mcp-report.v0` carry
 `"tool": "twinning"` and `policy_signals`, so `assess` reads them directly.
 REST signals: `request_count`, `refusal_count`, `unknown_field_refusals`,
 `constraint_violation_count` and `canary_failure_count`. MCP signals:
-`request_count`, `refusal_count`, `unsupported_tool_calls` and
-`unsupported_protocol_requests`. `assess` matches signals exactly.
+`request_count`, `refusal_count`, `unsupported_tool_calls`,
+`unsupported_protocol_requests`, `response_stub_hits` and `argument_refusals`.
+`assess` matches signals exactly, so a policy that lists every MCP signal needs
+the last two.
 
 **A report's `outcome` stays `PASS` when requests were refused,** so a contract
 policy has to match a signal:

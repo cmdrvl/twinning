@@ -217,6 +217,7 @@ pub fn mcp_config_from_args(args: &crate::cli::McpArgs, json: bool) -> RefusalRe
 
     Ok(McpConfig {
         source,
+        stubs_path: args.stubs.clone(),
         host: args.host.clone(),
         port: args.port,
         auth_mode: args.auth_mode,
@@ -616,6 +617,7 @@ mod tests {
         let missing = McpArgs {
             server: None,
             manifest: None,
+            stubs: None,
             host: "127.0.0.1".to_owned(),
             port: 9878,
             auth_mode: RestAuthMode::Shape,
@@ -634,6 +636,7 @@ mod tests {
         let ambiguous = McpArgs {
             server: Some("server".to_owned()),
             manifest: Some("manifest.json".into()),
+            stubs: None,
             host: "127.0.0.1".to_owned(),
             port: 9878,
             auth_mode: RestAuthMode::Shape,

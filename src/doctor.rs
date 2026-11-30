@@ -286,7 +286,7 @@ fn capabilities_report() -> CapabilitiesReport {
                 command: "twinning mcp --server <COMMAND> --json",
                 output: "twinning.mcp-report.v0 JSON",
                 read_only: false,
-                description: "Starts a Model Context Protocol JSON-RPC 2.0 twin from a live MCP server or static manifest. Key flags: --server (live introspection command), --manifest (static JSON manifest), --stdio (stdio transport), --run, --serve, --report, --auth-mode, --port (default 9878). Supports tools, resources, and prompts catalog; auth enforcement; request logging.",
+                description: "Starts a Model Context Protocol JSON-RPC 2.0 twin from a live MCP server or static manifest. Key flags: --server (live introspection command), --manifest (static JSON manifest), --stubs (response stubs to replay), --stdio (stdio transport), --run, --serve, --report, --auth-mode, --port (default 9878). Supports tools, resources, and prompts catalog; auth enforcement; request logging.",
             },
             CommandCapability {
                 command: "twinning snowflake --schema <FILE> --json",

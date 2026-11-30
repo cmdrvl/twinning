@@ -7,7 +7,7 @@ use twinning_kernel::report::RunReport;
 
 use super::{
     catalog::{McpCatalog, McpCatalogSource},
-    dispatcher::{ToolExecutability, classify_tool_executability},
+    dispatcher::{AnswerKind, ToolExecutability, classify_tool_executability},
     version::SUPPORTED_MCP_PROTOCOL_VERSIONS,
 };
 
@@ -55,6 +55,12 @@ pub struct McpSessionSummary {
     pub method_counts: BTreeMap<String, u64>,
     pub refusal_count: u64,
     pub tool_calls: McpToolCallSummary,
+    /// Hits by response stub id.
+    #[serde(default)]
+    pub response_stubs: BTreeMap<String, u64>,
+    /// `tools/call` requests whose arguments the tool's `inputSchema` rejected.
+    #[serde(default)]
+    pub argument_refusals: u64,
     pub protocol_versions: McpProtocolVersionSummary,
 }
 
@@ -82,6 +88,7 @@ pub struct McpRequestLog {
     pub method: Option<String>,
     pub refusal: bool,
     pub tool_call: Option<McpToolCallOutcome>,
+    pub answer: AnswerKind,
     pub protocol_version: Option<McpProtocolVersionLog>,
 }
 
@@ -105,6 +112,8 @@ impl McpReport {
             ("request_count", session.request_count as u64),
             ("refusal_count", session.refusal_count),
             ("unsupported_tool_calls", session.tool_calls.unsupported),
+            ("response_stub_hits", session.response_stubs.values().sum()),
+            ("argument_refusals", session.argument_refusals),
             (
                 "unsupported_protocol_requests",
                 session
@@ -188,10 +197,18 @@ impl McpSessionLog {
             if request.refusal {
                 summary.refusal_count += 1;
             }
-            match request.tool_call {
-                Some(McpToolCallOutcome::Stubbable) => summary.tool_calls.stubbable += 1,
-                Some(McpToolCallOutcome::Unsupported) => summary.tool_calls.unsupported += 1,
-                None => {}
+            // `tool_calls` counts calls by what the catalog alone could do with them. A stubbed
+            // or refused call never reached that, and is counted on its own.
+            match &request.answer {
+                AnswerKind::ResponseStub(stub) => {
+                    *summary.response_stubs.entry(stub.clone()).or_insert(0) += 1;
+                }
+                AnswerKind::ArgumentsRefused => summary.argument_refusals += 1,
+                AnswerKind::Other => match request.tool_call {
+                    Some(McpToolCallOutcome::Stubbable) => summary.tool_calls.stubbable += 1,
+                    Some(McpToolCallOutcome::Unsupported) => summary.tool_calls.unsupported += 1,
+                    None => {}
+                },
             }
             if let Some(protocol_version) = &request.protocol_version {
                 if let Some(requested) = &protocol_version.requested {
@@ -282,6 +299,7 @@ mod tests {
             source: McpCatalogSource::Manifest {
                 path: "mcp.json".to_owned(),
             },
+            response_stubs: Vec::new(),
         };
         let mut session = McpSessionLog::default().summary();
         session.request_count = 7;
@@ -300,6 +318,8 @@ mod tests {
         assert_eq!(
             json["policy_signals"],
             json!({
+                "argument_refusals": 0,
+                "response_stub_hits": 0,
                 "refusal_count": 3,
                 "request_count": 7,
                 "unsupported_protocol_requests": 4,
@@ -337,17 +357,20 @@ mod tests {
             source: McpCatalogSource::Manifest {
                 path: "mcp.json".to_owned(),
             },
+            response_stubs: Vec::new(),
         };
         let mut log = McpSessionLog::default();
         log.record(McpRequestLog {
             method: Some("tools/call".to_owned()),
             refusal: false,
+            answer: super::AnswerKind::Other,
             tool_call: Some(McpToolCallOutcome::Stubbable),
             protocol_version: None,
         });
         log.record(McpRequestLog {
             method: Some("tools/call".to_owned()),
             refusal: true,
+            answer: super::AnswerKind::Other,
             tool_call: Some(McpToolCallOutcome::Unsupported),
             protocol_version: None,
         });
@@ -380,11 +403,13 @@ mod tests {
             source: McpCatalogSource::Manifest {
                 path: "mcp.json".to_owned(),
             },
+            response_stubs: Vec::new(),
         };
         let mut log = McpSessionLog::default();
         log.record(McpRequestLog {
             method: Some("initialize".to_owned()),
             refusal: false,
+            answer: super::AnswerKind::Other,
             tool_call: None,
             protocol_version: Some(super::McpProtocolVersionLog {
                 requested: Some("2099-01-01".to_owned()),

@@ -24,7 +24,7 @@
       "twinning rest --spec <FILE> [--host HOST] [--port PORT] [--run COMMAND | --serve] [--report FILE] [--canary FILE] [--routing POLICY] [--base-prefix PREFIX] [--auth-mode MODE] [--include-path PATH]... [--export-sliced-spec FILE] [--strict] [--json]",
       "twinning rest --spec <FILE> --json",
       "twinning mcp --server <COMMAND> [--json]",
-      "twinning mcp --manifest <FILE> [--json]",
+      "twinning mcp --manifest <FILE> [--stubs <FILE>] [--json]",
       "twinning snowflake --schema <FILE> [--json]",
       "twinning proof twin-pair --left LEFT.twin --right RIGHT.twin --queries cases.json --json",
       "twinning proof twin-pair orchestrate --manifest proof-run.json --json",
@@ -192,6 +192,12 @@
       "flag": "--strict",
       "type": "flag",
       "description": "Fail startup if any route cannot be classified"
+    },
+    {
+      "name": "stubs",
+      "flag": "--stubs",
+      "type": "file_path",
+      "description": "MCP: JSON file of response stubs for tools/call and resources/read, added to the manifest's"
     },
     {
       "name": "restore",

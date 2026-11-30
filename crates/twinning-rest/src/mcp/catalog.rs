@@ -20,7 +20,10 @@ use crate::{
     spec::SecurityScheme,
 };
 
-use super::version::default_protocol_version;
+use super::{
+    stubs::{McpResponseStub, StubDeclarations, add_response_stubs, stub_refusal},
+    version::default_protocol_version,
+};
 
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -79,6 +82,9 @@ pub struct McpCatalog {
     pub required_auth_schemes: Vec<String>,
     pub catalog_hash: String,
     pub source: McpCatalogSource,
+    /// Test data the twin replays. Not part of the contract, so not in `catalog_hash`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub response_stubs: Vec<McpResponseStub>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +108,8 @@ struct McpManifest {
     security_schemes: Vec<SecurityScheme>,
     #[serde(default)]
     required_auth_schemes: Vec<String>,
+    #[serde(flatten)]
+    stubs: StubDeclarations,
 }
 
 #[derive(Debug, Deserialize)]
@@ -139,7 +147,7 @@ pub fn load_mcp_catalog_from_manifest(path: &Path) -> RefusalResult<McpCatalog> 
         ))
     })?;
 
-    build_catalog(
+    let mut catalog = build_catalog(
         manifest.server_info,
         manifest.tools,
         manifest.resources,
@@ -149,7 +157,37 @@ pub fn load_mcp_catalog_from_manifest(path: &Path) -> RefusalResult<McpCatalog> 
         McpCatalogSource::Manifest {
             path: path.display().to_string(),
         },
-    )
+    )?;
+    add_response_stubs(&mut catalog, manifest.stubs.into_values())?;
+    Ok(catalog)
+}
+
+/// Adds the stubs of a `--stubs` file to those the manifest declares.
+pub fn load_mcp_stub_file(catalog: &mut McpCatalog, path: &Path) -> RefusalResult<()> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct StubFile {
+        #[serde(default, alias = "response-stubs", alias = "responseStubs")]
+        response_stubs: Vec<JsonValue>,
+        #[serde(default, rename = "x-twinning")]
+        x_twinning: Option<super::stubs::XTwinningStubs>,
+    }
+
+    let raw = fs::read(path).map_err(|error| Box::new(refusal_io_read(path, &error)))?;
+    let file = serde_json::from_slice::<StubFile>(&raw)
+        .map_err(|error| stub_refusal(&path.display().to_string(), error.to_string()))?;
+    let declared = StubDeclarations {
+        response_stubs: file.response_stubs,
+        x_twinning: file.x_twinning,
+    }
+    .into_values();
+    if declared.is_empty() {
+        return Err(stub_refusal(
+            &path.display().to_string(),
+            "the file declares no response stubs",
+        ));
+    }
+    add_response_stubs(catalog, declared)
 }
 
 pub fn load_mcp_catalog_from_server(command: &str) -> RefusalResult<McpCatalog> {
@@ -327,6 +365,7 @@ fn build_catalog(
         required_auth_schemes,
         catalog_hash,
         source,
+        response_stubs: Vec::new(),
     })
 }
 

@@ -5,6 +5,7 @@ use serde_json::{Map as JsonMap, Value as JsonValue, json};
 
 use super::{
     catalog::{McpCatalog, McpPrompt, McpResource, McpTool},
+    stubs::{resource_stub, tool_stub},
     version::negotiate_initialize_protocol,
 };
 
@@ -48,7 +49,34 @@ pub enum ToolExecutability {
     UnsupportedShape,
 }
 
+/// How the twin answered, as far as the session report counts it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnswerKind {
+    /// A declared response stub.
+    ResponseStub(String),
+    /// A `tools/call` whose arguments the tool's `inputSchema` rejects.
+    ArgumentsRefused,
+    Other,
+}
+
 pub fn dispatch(request: JsonRpcRequest, catalog: &McpCatalog) -> Option<JsonRpcResponse> {
+    dispatch_with_kind(request, catalog).0
+}
+
+pub fn dispatch_with_kind(
+    request: JsonRpcRequest,
+    catalog: &McpCatalog,
+) -> (Option<JsonRpcResponse>, AnswerKind) {
+    let mut kind = AnswerKind::Other;
+    let response = respond(request, catalog, &mut kind);
+    (response, kind)
+}
+
+fn respond(
+    request: JsonRpcRequest,
+    catalog: &McpCatalog,
+    kind: &mut AnswerKind,
+) -> Option<JsonRpcResponse> {
     if request.id.is_none() && request.method.starts_with("notifications/") {
         return None;
     }
@@ -66,9 +94,9 @@ pub fn dispatch(request: JsonRpcRequest, catalog: &McpCatalog) -> Option<JsonRpc
     Some(match request.method.as_str() {
         "initialize" => result_response(id, initialize_result(catalog, request.params.as_ref())),
         "tools/list" => result_response(id, tools_list_result(catalog)),
-        "tools/call" => tools_call_response(id, request.params.as_ref(), catalog),
+        "tools/call" => tools_call_response(id, request.params.as_ref(), catalog, kind),
         "resources/list" => result_response(id, resources_list_result(catalog)),
-        "resources/read" => resources_read_response(id, request.params.as_ref()),
+        "resources/read" => resources_read_response(id, request.params.as_ref(), catalog, kind),
         "prompts/list" => result_response(id, prompts_list_result(catalog)),
         "prompts/get" => prompts_get_response(id, request.params.as_ref(), catalog),
         _ => error_response(
@@ -125,6 +153,7 @@ fn tools_call_response(
     id: JsonValue,
     params: Option<&JsonValue>,
     catalog: &McpCatalog,
+    kind: &mut AnswerKind,
 ) -> JsonRpcResponse {
     let Some(name) = params
         .and_then(|params| params.get("name"))
@@ -157,6 +186,7 @@ fn tools_call_response(
                 ),
             )
         } else {
+            *kind = AnswerKind::ArgumentsRefused;
             (
                 JSONRPC_INVALID_PARAMS,
                 format!(
@@ -176,6 +206,11 @@ fn tools_call_response(
                 "detail": validation.detail
             })),
         );
+    }
+
+    if let Some((stub, result)) = tool_stub(catalog, name, &call_arguments(params)) {
+        *kind = AnswerKind::ResponseStub(stub.to_owned());
+        return result_response(id, result.clone());
     }
 
     if classify_tool_executability(tool) == ToolExecutability::UnsupportedShape {
@@ -239,7 +274,12 @@ fn resource_list_entry(resource: &McpResource) -> JsonValue {
     JsonValue::Object(entry)
 }
 
-fn resources_read_response(id: JsonValue, params: Option<&JsonValue>) -> JsonRpcResponse {
+fn resources_read_response(
+    id: JsonValue,
+    params: Option<&JsonValue>,
+    catalog: &McpCatalog,
+    kind: &mut AnswerKind,
+) -> JsonRpcResponse {
     let Some(uri) = params
         .and_then(|params| params.get("uri"))
         .and_then(JsonValue::as_str)
@@ -251,6 +291,11 @@ fn resources_read_response(id: JsonValue, params: Option<&JsonValue>) -> JsonRpc
             None,
         );
     };
+
+    if let Some((stub, result)) = resource_stub(catalog, uri) {
+        *kind = AnswerKind::ResponseStub(stub.to_owned());
+        return result_response(id, result.clone());
+    }
 
     result_response(
         id,
@@ -363,11 +408,15 @@ fn validate_tool_arguments(
     schema: &JsonValue,
     params: Option<&JsonValue>,
 ) -> Result<(), InputSchemaError> {
-    let empty_arguments = JsonValue::Object(JsonMap::new());
-    let arguments = params
+    validate_json_schema(schema, &call_arguments(params), "$")
+}
+
+/// A call with no `arguments` has empty ones.
+fn call_arguments(params: Option<&JsonValue>) -> JsonValue {
+    params
         .and_then(|params| params.get("arguments"))
-        .unwrap_or(&empty_arguments);
-    validate_json_schema(schema, arguments, "$")
+        .cloned()
+        .unwrap_or_else(|| JsonValue::Object(JsonMap::new()))
 }
 
 fn validate_json_schema(
@@ -1030,6 +1079,7 @@ mod tests {
             source: McpCatalogSource::Manifest {
                 path: "mcp.json".to_owned(),
             },
+            response_stubs: Vec::new(),
         }
     }
 }

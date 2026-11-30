@@ -184,14 +184,24 @@ fn an_export_holds_the_matching_paths_and_what_they_reference() {
     assert_eq!(reloaded.status.code(), Some(0), "{}", text(&reloaded));
 }
 
-/// `--strict` does not refuse unclassified routes today, so this checks only what slicing
-/// changes: which routes the twin classifies at all.
+/// Slicing changes which routes the twin classifies at all, so `--strict` judges only the
+/// kept ones.
 #[test]
 fn a_sliced_twin_classifies_only_the_kept_paths() {
     let (_dir, spec) = scratch();
     let whole = rest(&spec, &["--port", "0", "--run", "true", "--json"]);
     assert_eq!(whole.status.code(), Some(0), "{}", text(&whole));
     assert!(text(&whole).contains("/v1/admin"), "{}", text(&whole));
+    let whole_strict = rest(
+        &spec,
+        &["--strict", "--port", "0", "--run", "true", "--json"],
+    );
+    assert_eq!(
+        whole_strict.status.code(),
+        Some(2),
+        "{}",
+        text(&whole_strict)
+    );
 
     let sliced = rest(
         &spec,

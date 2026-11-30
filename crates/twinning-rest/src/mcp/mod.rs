@@ -5,4 +5,5 @@ pub mod dispatcher;
 pub mod listener;
 pub mod report;
 pub mod stdio;
+pub mod stubs;
 pub mod version;

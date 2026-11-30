@@ -365,6 +365,10 @@ pub struct McpArgs {
     #[arg(long, value_name = "FILE")]
     pub manifest: Option<PathBuf>,
 
+    /// JSON file of response stubs for tools/call and resources/read, added to the manifest's
+    #[arg(long, value_name = "FILE")]
+    pub stubs: Option<PathBuf>,
+
     /// MCP HTTP listen host
     #[arg(long, default_value = "127.0.0.1")]
     pub host: String,

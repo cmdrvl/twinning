@@ -34,10 +34,14 @@ use crate::{
 };
 
 use super::{
-    catalog::{McpCatalog, load_mcp_catalog_from_manifest, load_mcp_catalog_from_server},
+    catalog::{
+        McpCatalog, load_mcp_catalog_from_manifest, load_mcp_catalog_from_server,
+        load_mcp_stub_file,
+    },
     dispatcher::{
-        JSONRPC_INVALID_REQUEST, JSONRPC_PARSE_ERROR, JSONRPC_SERVER_ERROR, JsonRpcError,
-        JsonRpcRequest, JsonRpcResponse, ToolExecutability, classify_tool_executability, dispatch,
+        AnswerKind, JSONRPC_INVALID_REQUEST, JSONRPC_PARSE_ERROR, JSONRPC_SERVER_ERROR,
+        JsonRpcError, JsonRpcRequest, JsonRpcResponse, ToolExecutability,
+        classify_tool_executability, dispatch_with_kind,
     },
     report::{McpProtocolVersionLog, McpReport, McpRequestLog, McpSessionLog, McpToolCallOutcome},
     version::negotiate_initialize_protocol,
@@ -48,6 +52,8 @@ const MAX_REQUEST_BYTES: usize = 1_048_576;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpConfig {
     pub source: McpCatalogInput,
+    /// A file of response stubs, added to any the manifest declares.
+    pub stubs_path: Option<PathBuf>,
     pub host: String,
     pub port: u16,
     pub auth_mode: RestAuthMode,
@@ -220,10 +226,13 @@ fn listen(config: &McpConfig, state: Arc<McpSharedState>) -> RefusalResult<Runni
 }
 
 fn build_shared_state(config: &McpConfig) -> RefusalResult<Arc<McpSharedState>> {
-    let catalog = match &config.source {
+    let mut catalog = match &config.source {
         McpCatalogInput::LiveServer { command } => load_mcp_catalog_from_server(command)?,
         McpCatalogInput::Manifest { path } => load_mcp_catalog_from_manifest(path)?,
     };
+    if let Some(path) = &config.stubs_path {
+        load_mcp_stub_file(&mut catalog, path)?;
+    }
 
     Ok(Arc::new(McpSharedState {
         catalog: Arc::new(catalog),
@@ -344,7 +353,7 @@ fn handle_jsonrpc_inner(
     let method = request.method.clone();
     let tool_call = request_tool_call_outcome(&request, &state.catalog);
     let protocol_version = request_protocol_version_log(&request);
-    let response = dispatch(request, &state.catalog);
+    let (response, answer) = dispatch_with_kind(request, &state.catalog);
     let refusal = response
         .as_ref()
         .is_some_and(|response| response.error.is_some());
@@ -352,6 +361,7 @@ fn handle_jsonrpc_inner(
         method: Some(method),
         refusal,
         tool_call,
+        answer,
         protocol_version,
     };
 
@@ -437,6 +447,7 @@ fn error_outcome(
             method,
             refusal: true,
             tool_call,
+            answer: AnswerKind::Other,
             protocol_version: None,
         },
     }
@@ -614,6 +625,7 @@ mod tests {
             source: McpCatalogInput::Manifest {
                 path: manifest_path.clone(),
             },
+            stubs_path: None,
             host: "127.0.0.1".to_owned(),
             port: 0,
             auth_mode: RestAuthMode::Bypass,

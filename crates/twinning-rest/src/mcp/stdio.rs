@@ -14,10 +14,13 @@ use crate::{
 };
 
 use super::{
-    catalog::{McpCatalog, load_mcp_catalog_from_manifest, load_mcp_catalog_from_server},
+    catalog::{
+        McpCatalog, load_mcp_catalog_from_manifest, load_mcp_catalog_from_server,
+        load_mcp_stub_file,
+    },
     dispatcher::{
-        JSONRPC_PARSE_ERROR, JsonRpcError, JsonRpcRequest, JsonRpcResponse, ToolExecutability,
-        classify_tool_executability, dispatch,
+        AnswerKind, JSONRPC_PARSE_ERROR, JsonRpcError, JsonRpcRequest, JsonRpcResponse,
+        ToolExecutability, classify_tool_executability, dispatch_with_kind,
     },
     listener::{McpCatalogInput, McpConfig},
     report::{McpProtocolVersionLog, McpReport, McpRequestLog, McpSessionLog, McpToolCallOutcome},
@@ -38,7 +41,10 @@ pub fn run_stdio(config: McpConfig) -> Result<Execution, Box<dyn std::error::Err
 }
 
 fn run_stdio_inner(config: McpConfig) -> RefusalResult<Execution> {
-    let catalog = load_catalog(&config.source)?;
+    let mut catalog = load_catalog(&config.source)?;
+    if let Some(path) = &config.stubs_path {
+        load_mcp_stub_file(&mut catalog, path)?;
+    }
     let mut session_log = McpSessionLog::default();
     let stdin = io::stdin();
     let mut stdout = io::stdout().lock();
@@ -91,6 +97,7 @@ fn handle_jsonrpc_line(line: &str, catalog: &McpCatalog) -> StdioDispatchOutcome
                     method: None,
                     refusal: true,
                     tool_call: None,
+                    answer: AnswerKind::Other,
                     protocol_version: None,
                 },
             };
@@ -100,7 +107,7 @@ fn handle_jsonrpc_line(line: &str, catalog: &McpCatalog) -> StdioDispatchOutcome
     let method = request.method.clone();
     let tool_call = request_tool_call_outcome(&request, catalog);
     let protocol_version = request_protocol_version_log(&request);
-    let response = dispatch(request, catalog);
+    let (response, answer) = dispatch_with_kind(request, catalog);
     let refusal = response
         .as_ref()
         .is_some_and(|response| response.error.is_some());
@@ -111,6 +118,7 @@ fn handle_jsonrpc_line(line: &str, catalog: &McpCatalog) -> StdioDispatchOutcome
             method: Some(method),
             refusal,
             tool_call,
+            answer,
             protocol_version,
         },
     }
@@ -320,6 +328,7 @@ mod tests {
             source: McpCatalogSource::Manifest {
                 path: "mcp.json".to_owned(),
             },
+            response_stubs: Vec::new(),
         }
     }
 
