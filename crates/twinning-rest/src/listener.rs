@@ -55,7 +55,8 @@ use super::{
     report::RoutingReport,
     request_validation::{RequestValidationOutcome, validate_json_request_body},
     routes::{
-        Method, PathPattern, PathSegment, RouteKind, RouteTable, build_route_registry, match_route,
+        Method, PathPattern, PathSegment, RouteKind, RouteRegistry, RouteTable,
+        build_route_registry, match_route,
     },
     seed::seed_from_spec,
     session::RestSessionIds,
@@ -301,12 +302,44 @@ fn rest_server_session(
     Ok(RestServerSession { addr, log, summary })
 }
 
+/// `--strict` (bd-ty9y): every route of the spec, after any slicing, must be classified. A
+/// route that is not does not become classified by having a response stub.
+fn refuse_unclassified_routes(registry: &RouteRegistry) -> RefusalResult<()> {
+    let mut unclassified = registry
+        .routes
+        .iter()
+        .filter_map(|(method, pattern, entry)| match &entry.kind {
+            RouteKind::Refusal { detail } => Some((
+                path_pattern_string(pattern),
+                method.as_str(),
+                detail.as_str(),
+            )),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    if unclassified.is_empty() {
+        return Ok(());
+    }
+    unclassified.sort_unstable();
+    let routes = unclassified
+        .iter()
+        .map(|(path, method, reason)| json!({ "method": method, "path": path, "reason": reason }))
+        .collect::<Vec<_>>();
+    Err(Box::new(RefusalEnvelope::new(
+        "E_REST_STRICT_UNCLASSIFIED",
+        format!(
+            "--strict: {} of {} routes cannot be classified",
+            routes.len(),
+            registry.routes.len()
+        ),
+        json!({ "routes": routes }),
+        None,
+    )))
+}
+
 fn build_shared_state(config: &RestConfig) -> RefusalResult<Arc<RestSharedState>> {
     let catalog = load_rest_catalog_sliced(&config.spec_path, &config.routing.include_paths)?;
     validate_selected_server_variables(&catalog, &config.server_variables)?;
-    if config.strict {
-        eprintln!("--strict response validation is not yet implemented");
-    }
     let auth_mode = resolve_auth_mode(config.auth_mode, catalog.x_twinning.as_ref());
     if !catalog.security_schemes.is_empty() {
         let schemes = catalog
@@ -336,6 +369,9 @@ fn build_shared_state(config: &RestConfig) -> RefusalResult<Arc<RestSharedState>
         .chain(registry.warnings.iter().map(String::as_str))
     {
         eprintln!("{warning}");
+    }
+    if config.strict {
+        refuse_unclassified_routes(&registry)?;
     }
 
     let mut backend = initialize_backend(&catalog)?;

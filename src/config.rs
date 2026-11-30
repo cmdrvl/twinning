@@ -502,7 +502,7 @@ mod tests {
     }
 
     #[test]
-    fn rest_config_parses_strict_future_hook_without_enforcing_it() {
+    fn rest_config_carries_strict_to_startup() {
         let args = RestArgs {
             spec: Some("api.yaml".into()),
             host: "127.0.0.1".to_owned(),

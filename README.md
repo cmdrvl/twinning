@@ -670,6 +670,13 @@ break with `E_REST_SLICE_REF`. `--export-sliced-spec out.json` writes the result
 sliced twin's `spec.hash` is of the sliced document. The 20 MB limit on the
 input file still applies.
 
+**`--strict`** refuses to start (`E_REST_STRICT_UNCLASSIFIED`, exit `2`) when
+any route of the spec, after slicing, cannot be classified. The refusal lists
+each such method, path and reason; nothing is served and `--run` does not run.
+An unclassified route with a response stub is still unclassified, so slice it out
+or run without `--strict`. **0.7.2 printed "not yet implemented" and started**, so
+a command that used the flag may now refuse.
+
 Use separate specs or thin spec overlays to model separate API scenarios for the
 same upstream service, such as happy path, no-match, malformed/error, and
 ambiguity twins. The OpenFIGI fixture at
