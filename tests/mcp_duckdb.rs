@@ -333,6 +333,74 @@ fn column_metadata_matches_without_regard_to_case() {
     );
 }
 
+#[test]
+fn result_labels_and_description_limits_reach_both_wire_representations() {
+    for configured in [false, true] {
+        let (dir, mut command) = fixture();
+        let path = dir.path().join("bindings");
+        let mut bindings: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let full = format!("é中🦆{}", "z".repeat(6000));
+        let metadata = &mut bindings["catalog"]["loans.deals"];
+        metadata["description"] = json!(full);
+        metadata["columns"]["id"]["description"] = json!(full);
+        metadata["columns"]["region"]["description"] = json!("OH");
+        if configured {
+            bindings["result_labels"] = json!("snowflake");
+            bindings["description_max_chars"] = json!(3);
+        }
+        fs::write(path, bindings.to_string()).unwrap();
+        let mut child = command
+            .arg("--stdio")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut call = |name, args| {
+            writeln!(stdin, "{}", request(name, args)).unwrap();
+            let mut line = String::new();
+            assert!(stdout.read_line(&mut line).unwrap() > 0);
+            let response: Value = serde_json::from_str(&line).unwrap();
+            let result = &response["result"];
+            let payload = result["structuredContent"].clone();
+            let text: Value =
+                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(text, payload);
+            payload
+        };
+        let label = if configured { "TOTAL" } else { "total" };
+        let page = call(
+            "run",
+            json!({"sql":r#"SELECT sum(id) AS total, max(id) AS "MixedCase" FROM loans.deals GROUP BY id ORDER BY id"#}),
+        );
+        assert_eq!(page["columns"], json!([label, "MixedCase"]), "{page}");
+        assert_eq!(page["rows"][0][label], 1);
+        assert_eq!(page["rows"][0]["MixedCase"], 1);
+        let tail = call(
+            "fetch",
+            json!({"result_handle":page["result_handle"],"offset":1,"columns":[label,"MixedCase"]}),
+        );
+        assert_eq!(tail["columns"], page["columns"]);
+        assert_eq!(tail["rows"][0][label], 2);
+        let expected = if configured { "é中🦆" } else { &full };
+        let list = call("list", json!({"match":"zzz"}));
+        assert_eq!(list["tables"][0]["description"], expected);
+        assert_eq!(list["tables"][0]["row_count"], 3);
+        let desc = call("describe", json!({"table":"loans.deals"}));
+        assert_eq!(desc["description"], expected);
+        assert_eq!(desc["columns"][0]["description"], expected);
+        assert_eq!(desc["columns"][1]["description"], "OH");
+        assert_eq!(desc["columns"][1]["tags"], json!(["geography"]));
+        if configured {
+            let dup = call("run", json!({"sql":r#"SELECT 1 AS total, 2 AS "TOTAL""#}));
+            assert_eq!(dup["error_kind"], "ambiguous_result_label", "{dup}");
+        }
+        drop(stdin);
+        assert!(child.wait().unwrap().success());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn http_run_child_uses_the_same_data_and_report() {

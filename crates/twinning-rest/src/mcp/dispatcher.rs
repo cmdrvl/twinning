@@ -5,7 +5,8 @@ use serde_json::{Map as JsonMap, Value as JsonValue, json};
 
 use super::{
     catalog::{McpCatalog, McpPrompt, McpResource, McpTool},
-    stubs::{resource_stub, tool_stubs},
+    report::McpSessionLog,
+    stubs::{McpResponseStub, StubOutcome, resource_stub, tool_stubs},
     version::negotiate_initialize_protocol,
 };
 
@@ -80,8 +81,17 @@ pub fn dispatch_with_kind(
     request: JsonRpcRequest,
     catalog: &McpCatalog,
 ) -> (Option<JsonRpcResponse>, AnswerKind) {
+    dispatch_in_session(request, catalog, &mut McpSessionLog::default())
+}
+
+/// Dispatch a request with the replay positions and selected captures of this twin run.
+pub fn dispatch_in_session(
+    request: JsonRpcRequest,
+    catalog: &McpCatalog,
+    session: &mut McpSessionLog,
+) -> (Option<JsonRpcResponse>, AnswerKind) {
     let mut kind = AnswerKind::Other;
-    let response = respond(request, catalog, &mut kind);
+    let response = respond(request, catalog, &mut kind, session);
     (response, kind)
 }
 
@@ -89,6 +99,7 @@ fn respond(
     request: JsonRpcRequest,
     catalog: &McpCatalog,
     kind: &mut AnswerKind,
+    session: &mut McpSessionLog,
 ) -> Option<JsonRpcResponse> {
     if request.id.is_none() && request.method.starts_with("notifications/") {
         return None;
@@ -107,7 +118,7 @@ fn respond(
     Some(match request.method.as_str() {
         "initialize" => result_response(id, initialize_result(catalog, request.params.as_ref())),
         "tools/list" => result_response(id, tools_list_result(catalog)),
-        "tools/call" => tools_call_response(id, request.params.as_ref(), catalog, kind),
+        "tools/call" => tools_call_response(id, request.params.as_ref(), catalog, kind, session),
         "resources/list" => result_response(id, resources_list_result(catalog)),
         "resources/read" => resources_read_response(id, request.params.as_ref(), catalog, kind),
         "prompts/list" => result_response(id, prompts_list_result(catalog)),
@@ -167,6 +178,7 @@ fn tools_call_response(
     params: Option<&JsonValue>,
     catalog: &McpCatalog,
     kind: &mut AnswerKind,
+    session: &mut McpSessionLog,
 ) -> JsonRpcResponse {
     let Some(name) = params
         .and_then(|params| params.get("name"))
@@ -222,20 +234,26 @@ fn tools_call_response(
     }
 
     let arguments = call_arguments(params);
+    session.capture(catalog, name, &arguments);
     let (exact, default) = tool_stubs(catalog, name, &arguments);
+    if let Some(hit) = exact
+        && let Some(result) = replay(session, hit, kind)
+    {
+        return result_response(id, result);
+    }
     #[cfg(feature = "mcp-duckdb")]
-    if exact.is_none()
-        && let Some(result) = catalog
-            .data
-            .as_ref()
-            .and_then(|data| data.call(name, &arguments))
+    if let Some(result) = catalog
+        .data
+        .as_ref()
+        .and_then(|data| data.call(name, &arguments))
     {
         *kind = AnswerKind::DuckDb;
         return result_response(id, result);
     }
-    if let Some((stub, result)) = exact.or(default) {
-        *kind = AnswerKind::ResponseStub(stub.to_owned());
-        return result_response(id, result.clone());
+    if let Some(hit) = default
+        && let Some(result) = replay(session, hit, kind)
+    {
+        return result_response(id, result);
     }
 
     if classify_tool_executability(tool) == ToolExecutability::UnsupportedShape {
@@ -269,6 +287,22 @@ fn tools_call_response(
             "isError": false
         }),
     )
+}
+
+fn replay(
+    session: &mut McpSessionLog,
+    (stub, result): (&McpResponseStub, &JsonValue),
+    kind: &mut AnswerKind,
+) -> Option<JsonValue> {
+    let result = match session.next_outcome(stub) {
+        StubOutcome::Miss => return None,
+        StubOutcome::Hit => result.clone(),
+        StubOutcome::Timeout => {
+            json!({"isError":true, "content":[{"type":"text","text":"simulated timeout"}],"structuredContent":{"error_kind":"timeout"}})
+        }
+    };
+    *kind = AnswerKind::ResponseStub(stub.id.clone());
+    Some(result)
 }
 
 fn resources_list_result(catalog: &McpCatalog) -> JsonValue {
@@ -471,7 +505,6 @@ fn validate_json_schema(
         "$dynamicRef",
         "$recursiveRef",
         "allOf",
-        "anyOf",
         "oneOf",
         "not",
         "pattern",
@@ -504,6 +537,42 @@ fn validate_json_schema(
             path,
             format!("input schema keyword {keyword} is unsupported"),
         ));
+    }
+
+    if let Some(union) = schema.get("anyOf") {
+        let unsupported = || {
+            unsupported_schema_error(
+                path,
+                "anyOf supports one typed branch and one plain null branch",
+            )
+        };
+        let [left, right] = union
+            .as_array()
+            .map(Vec::as_slice)
+            .ok_or_else(unsupported)?
+        else {
+            return Err(unsupported());
+        };
+        let plain_null = json!({"type": "null"});
+        let branch = if left == &plain_null {
+            right
+        } else if right == &plain_null {
+            left
+        } else {
+            return Err(unsupported());
+        };
+        let ty = branch
+            .get("type")
+            .and_then(JsonValue::as_str)
+            .ok_or_else(unsupported)?;
+        if ty == "null" || !is_supported_json_type(ty) {
+            return Err(unsupported());
+        }
+        // Check unsupported assertions even when the null branch matches.
+        match validate_json_schema(branch, value, path) {
+            Err(err) if value.is_null() && err.kind == "schema_validation_failed" => {}
+            result => result?,
+        }
     }
 
     if let Some(schema_type) = schema.get("type") {
@@ -1105,6 +1174,7 @@ mod tests {
                 path: "mcp.json".to_owned(),
             },
             response_stubs: Vec::new(),
+            tool_policies: Default::default(),
             #[cfg(feature = "mcp-duckdb")]
             data: None,
         }

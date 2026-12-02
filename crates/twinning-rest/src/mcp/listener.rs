@@ -41,7 +41,7 @@ use super::{
     dispatcher::{
         AnswerKind, JSONRPC_INVALID_REQUEST, JSONRPC_PARSE_ERROR, JSONRPC_SERVER_ERROR,
         JsonRpcError, JsonRpcRequest, JsonRpcResponse, ToolExecutability,
-        classify_tool_executability, dispatch_with_kind, response_is_refusal,
+        classify_tool_executability, dispatch_in_session, response_is_refusal,
     },
     report::{
         McpCatalogReport, McpProtocolVersionLog, McpReport, McpRequestLog, McpSessionLog,
@@ -360,7 +360,14 @@ fn handle_jsonrpc_inner(
     let method = request.method.clone();
     let tool_call = request_tool_call_outcome(&request, &state.catalog);
     let protocol_version = request_protocol_version_log(&request);
-    let (response, answer) = dispatch_with_kind(request, &state.catalog);
+    let (response, answer) = dispatch_in_session(
+        request,
+        &state.catalog,
+        &mut state
+            .session_log
+            .lock()
+            .expect("MCP session mutex poisoned"),
+    );
     let refusal = response
         .as_ref()
         .is_some_and(|response| response_is_refusal(response, &answer));

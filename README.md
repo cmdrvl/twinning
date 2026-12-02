@@ -768,8 +768,10 @@ the same key as `--stubs <FILE>`:
 
 - A `tools/call` is first checked against the tool's `inputSchema`. Invalid
   arguments fail even when a stub would match, and so does a schema that uses a
-  keyword the twin cannot check (for example `$ref`, `anyOf`, `pattern` or
-  `format`): such a tool cannot be stubbed.
+  keyword the twin cannot check, such as `$ref`, `pattern` or `format`.
+  A nullable `anyOf` accepts one typed branch and one plain `{"type":"null"}`
+  branch in either order. The typed branch keeps its constraints, and the
+  enclosing object's `required` list controls omission.
 - A stub with `arguments_equals` answers a call with exactly those arguments
   (key order does not matter; `2` and `2.0` differ). A tool stub without it
   answers every other valid call.
@@ -784,6 +786,43 @@ the same key as `--stubs <FILE>`:
 The report counts hits by id in `session.response_stubs`. Stubbed calls and
 refused arguments are not counted in `session.tool_calls`. Stubs do not change
 `catalog_hash`.
+
+To replay equivalent spellings, configure the fields for that tool in the
+manifest or the `--stubs` file. For example, with a schema default for
+`direction`, this policy lets a recording for `public.items` also answer
+`ITEMS` and `PUBLIC.ITEMS`.
+
+```json
+{
+  "x-twinning": {
+    "tools": {
+      "lookup": {
+        "normalize": {
+          "direction": {"schema_default": true},
+          "name": {"ascii_case_insensitive": true, "aliases": {"items": "public.items"}}
+        },
+        "capture": ["name"]
+      }
+    }
+  }
+}
+```
+
+Each policy names declared top-level argument fields. Equivalent recordings
+for the same tool refuse at startup. Matching uses the normalized values only
+for lookup. Capture stores the original selected values of validated calls
+in order in `session.captured_calls`. Repeated calls each get an entry. The
+default report omits argument values. Capture retains up to 128 calls and
+4,096 bytes of compact JSON per entry. Oversize entries and overflow calls
+are omitted whole and counted in `session.capture_dropped`.
+
+A tool stub can include `"outcomes": ["timeout", "miss", "hit"]`. Each time
+that stub is selected, the twin consumes its next outcome. A timeout returns
+an immediate MCP tool error with `structuredContent.error_kind` set to
+`timeout`; the connection stays open. A miss skips that stub and continues
+through the usual fallback order. A hit returns the declared result, as do
+all selections after the sequence ends. Each twin process starts at the first
+outcome. HTTP clients connected to the same process share the sequence.
 
 ### DuckDB data tools
 
@@ -828,6 +867,16 @@ as strings to preserve their precision. The optional `catalog` object is keyed b
 object with descriptions and tags keyed by column name. Table and column keys
 match without regard to ASCII case; two column keys that differ only by case
 are refused at startup.
+
+Two optional data-handler settings control presentation. Set
+`"description_max_chars": 120` to return the first 120 Unicode scalar values
+of each table and column description. A zero budget returns an empty string.
+Catalog search still uses the full text. Set `"result_labels": "snowflake"`
+to uppercase unquoted ASCII aliases and explicitly selected identifiers in
+`run_query`. Quoted result labels keep their spelling. Wildcards inherit their
+source labels, and expressions without aliases keep DuckDB's generated labels.
+Labels that collide under ASCII case folding return `ambiguous_result_label`.
+The defaults are full descriptions and native DuckDB labels.
 
 `fetch_result` pages the retained prefix of a truncated query. The process
 retains up to four results, each capped at 10,000 rows or 4 MiB of row JSON.

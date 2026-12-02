@@ -63,6 +63,10 @@ pub struct McpSessionSummary {
     /// `tools/call` requests whose arguments the tool's `inputSchema` rejected.
     #[serde(default)]
     pub argument_refusals: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub captured_calls: Vec<CapturedCall>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub capture_dropped: u64,
     pub protocol_versions: McpProtocolVersionSummary,
 }
 
@@ -89,6 +93,31 @@ pub struct McpProtocolVersionSummary {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct McpSessionLog {
     requests: Vec<McpRequestLog>,
+    positions: BTreeMap<String, usize>,
+    captured_calls: Vec<CapturedCall>,
+    capture_dropped: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CapturedCall {
+    tool: String,
+    arguments: BTreeMap<String, serde_json::Value>,
+}
+
+// Count serialized bytes without allocating a second copy of an oversized argument.
+struct CaptureBudget(usize);
+
+impl std::io::Write for CaptureBudget {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_sub(buf.len())
+            .ok_or_else(|| std::io::Error::other("capture limit"))?;
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,6 +235,63 @@ impl McpCatalogReport {
 }
 
 impl McpSessionLog {
+    pub(super) fn next_outcome(
+        &mut self,
+        stub: &super::stubs::McpResponseStub,
+    ) -> super::stubs::StubOutcome {
+        use super::stubs::StubOutcome;
+        if stub.outcomes.is_empty() {
+            return StubOutcome::Hit;
+        }
+        let position = self.positions.entry(stub.id.clone()).or_default();
+        if let Some(outcome) = stub.outcomes.get(*position) {
+            *position += 1;
+            *outcome
+        } else {
+            StubOutcome::Hit
+        }
+    }
+
+    pub(super) fn capture(&mut self, catalog: &McpCatalog, tool: &str, args: &serde_json::Value) {
+        let Some(policy) = catalog
+            .tool_policies
+            .get(tool)
+            .filter(|p| !p.capture.is_empty())
+        else {
+            return;
+        };
+        if self.captured_calls.len() >= 128 {
+            self.capture_dropped += 1;
+            return;
+        }
+        let selected: BTreeMap<_, _> = policy
+            .capture
+            .iter()
+            .filter_map(|field| args.get(field).map(|value| (field, value)))
+            .collect();
+        #[derive(Serialize)]
+        struct BorrowedCall<'a> {
+            tool: &'a str,
+            arguments: BTreeMap<&'a String, &'a serde_json::Value>,
+        }
+        let call = BorrowedCall {
+            tool,
+            arguments: selected,
+        };
+        if serde_json::to_writer(CaptureBudget(4096), &call).is_err() {
+            self.capture_dropped += 1;
+            return;
+        }
+        self.captured_calls.push(CapturedCall {
+            tool: tool.to_owned(),
+            arguments: call
+                .arguments
+                .into_iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        });
+    }
+
     pub fn record(&mut self, request: McpRequestLog) {
         self.requests.push(request);
     }
@@ -213,6 +299,8 @@ impl McpSessionLog {
     pub fn summary(&self) -> McpSessionSummary {
         let mut summary = McpSessionSummary {
             request_count: self.requests.len(),
+            captured_calls: self.captured_calls.clone(),
+            capture_dropped: self.capture_dropped,
             ..McpSessionSummary::default()
         };
 
@@ -328,6 +416,7 @@ mod tests {
                 path: "mcp.json".to_owned(),
             },
             response_stubs: Vec::new(),
+            tool_policies: Default::default(),
             #[cfg(feature = "mcp-duckdb")]
             data: None,
         };
@@ -388,6 +477,7 @@ mod tests {
                 path: "mcp.json".to_owned(),
             },
             response_stubs: Vec::new(),
+            tool_policies: Default::default(),
             #[cfg(feature = "mcp-duckdb")]
             data: None,
         };
@@ -436,6 +526,7 @@ mod tests {
                 path: "mcp.json".to_owned(),
             },
             response_stubs: Vec::new(),
+            tool_policies: Default::default(),
             #[cfg(feature = "mcp-duckdb")]
             data: None,
         };

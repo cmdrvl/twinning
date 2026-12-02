@@ -21,7 +21,7 @@ use crate::{
 };
 
 use super::{
-    stubs::{McpResponseStub, StubDeclarations, add_response_stubs, stub_refusal},
+    stubs::{McpResponseStub, StubDeclarations, ToolPolicy, stub_refusal},
     version::default_protocol_version,
 };
 
@@ -85,6 +85,8 @@ pub struct McpCatalog {
     /// Test data the twin replays. Not part of the contract, so not in `catalog_hash`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub response_stubs: Vec<McpResponseStub>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool_policies: BTreeMap<String, ToolPolicy>,
     #[cfg(feature = "mcp-duckdb")]
     #[serde(skip)]
     pub(super) data: Option<super::duckdb::DataTools>,
@@ -161,7 +163,7 @@ pub fn load_mcp_catalog_from_manifest(path: &Path) -> RefusalResult<McpCatalog> 
             path: path.display().to_string(),
         },
     )?;
-    add_response_stubs(&mut catalog, manifest.stubs.into_values())?;
+    manifest.stubs.apply(&mut catalog)?;
     Ok(catalog)
 }
 
@@ -182,15 +184,22 @@ pub fn load_mcp_stub_file(catalog: &mut McpCatalog, path: &Path) -> RefusalResul
     let declared = StubDeclarations {
         response_stubs: file.response_stubs,
         x_twinning: file.x_twinning,
-    }
-    .into_values();
-    if declared.is_empty() {
+    };
+    if declared.response_stubs.is_empty()
+        && declared
+            .x_twinning
+            .as_ref()
+            .is_none_or(|x| x.tools.is_empty() && x.response_stubs.is_empty())
+    {
         return Err(stub_refusal(
             &path.display().to_string(),
-            "the file declares no response stubs",
+            "the file declares no response stubs or tool policies",
         ));
     }
-    add_response_stubs(catalog, declared)
+    let mut staged = catalog.clone();
+    declared.apply(&mut staged)?;
+    *catalog = staged;
+    Ok(())
 }
 
 pub fn load_mcp_catalog_from_server(command: &str) -> RefusalResult<McpCatalog> {
@@ -369,6 +378,7 @@ fn build_catalog(
         catalog_hash,
         source,
         response_stubs: Vec::new(),
+        tool_policies: Default::default(),
         #[cfg(feature = "mcp-duckdb")]
         data: None,
     })

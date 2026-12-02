@@ -17,7 +17,7 @@ use super::{
     catalog::McpCatalog,
     dispatcher::{
         AnswerKind, JSONRPC_PARSE_ERROR, JsonRpcError, JsonRpcRequest, JsonRpcResponse,
-        ToolExecutability, classify_tool_executability, dispatch_with_kind, response_is_refusal,
+        ToolExecutability, classify_tool_executability, dispatch_in_session, response_is_refusal,
     },
     listener::{McpConfig, load_catalog},
     report::{McpProtocolVersionLog, McpReport, McpRequestLog, McpSessionLog, McpToolCallOutcome},
@@ -49,7 +49,7 @@ fn run_stdio_inner(config: McpConfig) -> RefusalResult<Execution> {
         if line.trim().is_empty() {
             continue;
         }
-        let outcome = handle_jsonrpc_line(&line, &catalog);
+        let outcome = dispatch_line(&line, &catalog, &mut session_log);
         session_log.record(outcome.log);
         if let Some(response) = outcome.response {
             let rendered = serde_json::to_string(&response).map_err(|error| {
@@ -77,7 +77,16 @@ struct StdioDispatchOutcome {
     log: McpRequestLog,
 }
 
+#[cfg(test)]
 fn handle_jsonrpc_line(line: &str, catalog: &McpCatalog) -> StdioDispatchOutcome {
+    dispatch_line(line, catalog, &mut McpSessionLog::default())
+}
+
+fn dispatch_line(
+    line: &str,
+    catalog: &McpCatalog,
+    session: &mut McpSessionLog,
+) -> StdioDispatchOutcome {
     let request = match serde_json::from_str::<JsonRpcRequest>(line) {
         Ok(request) => request,
         Err(error) => {
@@ -101,7 +110,7 @@ fn handle_jsonrpc_line(line: &str, catalog: &McpCatalog) -> StdioDispatchOutcome
     let method = request.method.clone();
     let tool_call = request_tool_call_outcome(&request, catalog);
     let protocol_version = request_protocol_version_log(&request);
-    let (response, answer) = dispatch_with_kind(request, catalog);
+    let (response, answer) = dispatch_in_session(request, catalog, session);
     let refusal = response
         .as_ref()
         .is_some_and(|response| response_is_refusal(response, &answer));
@@ -316,6 +325,7 @@ mod tests {
                 path: "mcp.json".to_owned(),
             },
             response_stubs: Vec::new(),
+            tool_policies: Default::default(),
             #[cfg(feature = "mcp-duckdb")]
             data: None,
         }

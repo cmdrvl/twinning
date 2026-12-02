@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::refusal::{RefusalEnvelope, RefusalResult};
 
@@ -11,6 +12,41 @@ use super::catalog::McpCatalog;
 pub struct McpResponseStub {
     pub id: String,
     pub target: McpStubTarget,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outcomes: Vec<StubOutcome>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StubOutcome {
+    Timeout,
+    Miss,
+    Hit,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ToolPolicy {
+    pub normalize: BTreeMap<String, FieldMatch>,
+    pub capture: BTreeSet<String>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FieldMatch {
+    pub schema_default: bool,
+    pub ascii_case_insensitive: bool,
+    pub aliases: BTreeMap<String, String>,
+}
+
+impl FieldMatch {
+    fn spelling(&self, name: &str) -> String {
+        if self.ascii_case_insensitive {
+            name.to_ascii_lowercase()
+        } else {
+            name.to_owned()
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -41,6 +77,8 @@ pub struct StubDeclarations {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct XTwinningStubs {
+    #[serde(default)]
+    pub tools: BTreeMap<String, ToolPolicy>,
     #[serde(
         default,
         rename = "response-stubs",
@@ -51,12 +89,71 @@ pub struct XTwinningStubs {
 }
 
 impl StubDeclarations {
-    pub fn into_values(self) -> Vec<JsonValue> {
+    pub fn apply(self, catalog: &mut McpCatalog) -> RefusalResult<()> {
         let mut values = self.response_stubs;
         if let Some(extension) = self.x_twinning {
             values.extend(extension.response_stubs);
+            for (name, mut policy) in extension.tools {
+                let tool = catalog
+                    .tools
+                    .iter()
+                    .find(|tool| tool.name == name)
+                    .ok_or_else(|| stub_refusal(&name, "policy names an undeclared tool"))?;
+                for field in policy.normalize.keys().chain(policy.capture.iter()) {
+                    if tool.input_schema["properties"].get(field).is_none() {
+                        return Err(stub_refusal(
+                            &name,
+                            format!("undeclared policy field {field}"),
+                        ));
+                    }
+                }
+                for (field, rule) in &mut policy.normalize {
+                    if rule.schema_default
+                        && tool.input_schema["properties"][field]
+                            .get("default")
+                            .is_none()
+                    {
+                        return Err(stub_refusal(
+                            &name,
+                            format!("{field} has no schema default"),
+                        ));
+                    }
+                    for (alias, target) in std::mem::take(&mut rule.aliases) {
+                        let key = rule.spelling(&alias);
+                        let value = rule.spelling(&target);
+                        if rule.aliases.insert(key, value).is_some() {
+                            return Err(stub_refusal(
+                                &name,
+                                format!("duplicate alias for {field}"),
+                            ));
+                        }
+                    }
+                    if rule
+                        .aliases
+                        .iter()
+                        .any(|(key, value)| key != value && rule.aliases.contains_key(value))
+                    {
+                        return Err(stub_refusal(&name, format!("chained alias for {field}")));
+                    }
+                }
+                if catalog.tool_policies.insert(name.clone(), policy).is_some() {
+                    return Err(stub_refusal(&name, "duplicate tool policy"));
+                }
+            }
         }
-        values
+        // An overlay may introduce a policy for previously loaded recordings.
+        for (i, stub) in catalog.response_stubs.iter().enumerate() {
+            if catalog.response_stubs[..i]
+                .iter()
+                .any(|held| same_match(catalog, &held.target, &stub.target))
+            {
+                return Err(stub_refusal(
+                    &stub.id,
+                    "another stub already matches the same request",
+                ));
+            }
+        }
+        add_response_stubs(catalog, values)
     }
 }
 
@@ -74,6 +171,8 @@ struct RawStub {
     #[serde(rename = "isError", alias = "is_error")]
     is_error: Option<bool>,
     contents: Option<Vec<JsonValue>>,
+    #[serde(default)]
+    outcomes: Vec<StubOutcome>,
 }
 
 /// Parses `declared` and adds it to the catalog's stubs. A stub that could never be served as
@@ -94,7 +193,7 @@ pub fn add_response_stubs(catalog: &mut McpCatalog, declared: Vec<JsonValue>) ->
         if catalog
             .response_stubs
             .iter()
-            .any(|held| same_match(&held.target, &stub.target))
+            .any(|held| same_match(catalog, &held.target, &stub.target))
         {
             return Err(stub_refusal(
                 &label,
@@ -152,7 +251,8 @@ fn parse_stub(raw: RawStub, catalog: &McpCatalog) -> Result<McpResponseStub, Str
             if !declares_resource(catalog, &uri) {
                 return Err(format!("the catalog declares no resource for `{uri}`"));
             }
-            if raw.arguments_equals.is_some()
+            if !raw.outcomes.is_empty()
+                || raw.arguments_equals.is_some()
                 || raw.content.is_some()
                 || raw.structured_content.is_some()
                 || raw.is_error.is_some()
@@ -178,7 +278,11 @@ fn parse_stub(raw: RawStub, catalog: &McpCatalog) -> Result<McpResponseStub, Str
         }
         _ => return Err("a stub names exactly one of `tool` or `resource`".to_owned()),
     };
-    Ok(McpResponseStub { id: raw.id, target })
+    Ok(McpResponseStub {
+        id: raw.id,
+        target,
+        outcomes: raw.outcomes,
+    })
 }
 
 /// A listed URI, or one that continues the literal start of a listed URI template.
@@ -193,7 +297,51 @@ fn declares_resource(catalog: &McpCatalog, uri: &str) -> bool {
     })
 }
 
-fn same_match(left: &McpStubTarget, right: &McpStubTarget) -> bool {
+fn equivalent(catalog: &McpCatalog, name: &str, left: &JsonValue, right: &JsonValue) -> bool {
+    if left == right {
+        return true;
+    }
+    let Some(policy) = catalog
+        .tool_policies
+        .get(name)
+        .filter(|p| !p.normalize.is_empty())
+    else {
+        return false;
+    };
+    let tool = catalog
+        .tools
+        .iter()
+        .find(|tool| tool.name == name)
+        .expect("validated tool");
+    let (Some(left), Some(right)) = (left.as_object(), right.as_object()) else {
+        return false;
+    };
+    let matches = |field: &String| {
+        let (a, b) = (left.get(field), right.get(field));
+        if a == b {
+            return true;
+        }
+        let Some(rule) = policy.normalize.get(field) else {
+            return false;
+        };
+        let default = if rule.schema_default {
+            tool.input_schema["properties"][field].get("default")
+        } else {
+            None
+        };
+        match (a.or(default), b.or(default)) {
+            (Some(JsonValue::String(a)), Some(JsonValue::String(b))) => {
+                let a = rule.spelling(a);
+                let b = rule.spelling(b);
+                rule.aliases.get(&a).unwrap_or(&a) == rule.aliases.get(&b).unwrap_or(&b)
+            }
+            (a, b) => a == b,
+        }
+    };
+    left.keys().all(matches) && right.keys().filter(|k| !left.contains_key(*k)).all(matches)
+}
+
+fn same_match(catalog: &McpCatalog, left: &McpStubTarget, right: &McpStubTarget) -> bool {
     match (left, right) {
         (
             McpStubTarget::Tool {
@@ -206,7 +354,14 @@ fn same_match(left: &McpStubTarget, right: &McpStubTarget) -> bool {
                 arguments_equals: right_arguments,
                 ..
             },
-        ) => left_name == right_name && left_arguments == right_arguments,
+        ) => {
+            left_name == right_name
+                && match (left_arguments, right_arguments) {
+                    (Some(left), Some(right)) => equivalent(catalog, left_name, left, right),
+                    (None, None) => true,
+                    _ => false,
+                }
+        }
         (McpStubTarget::Resource { uri: left, .. }, McpStubTarget::Resource { uri: right, .. }) => {
             left == right
         }
@@ -214,12 +369,18 @@ fn same_match(left: &McpStubTarget, right: &McpStubTarget) -> bool {
     }
 }
 
-type StubHit<'a> = Option<(&'a str, &'a JsonValue)>;
+type StubHit<'a> = Option<(&'a McpResponseStub, &'a JsonValue)>;
 
 /// Returns an exact match or the default stub for a validated call.
-pub fn tool_stub<'a>(catalog: &'a McpCatalog, tool: &str, arguments: &JsonValue) -> StubHit<'a> {
+pub fn tool_stub<'a>(
+    catalog: &'a McpCatalog,
+    tool: &str,
+    arguments: &JsonValue,
+) -> Option<(&'a str, &'a JsonValue)> {
     let (exact, default) = tool_stubs(catalog, tool, arguments);
-    exact.or(default)
+    exact
+        .or(default)
+        .map(|(stub, result)| (stub.id.as_str(), result))
 }
 
 /// Returns the exact and default candidates separately for dynamic dispatch.
@@ -229,6 +390,7 @@ pub(super) fn tool_stubs<'a>(
     arguments: &JsonValue,
 ) -> (StubHit<'a>, StubHit<'a>) {
     let mut default = None;
+    let mut matched = None;
     for stub in &catalog.response_stubs {
         let McpStubTarget::Tool {
             name,
@@ -242,12 +404,14 @@ pub(super) fn tool_stubs<'a>(
             continue;
         }
         match arguments_equals {
-            Some(expected) if expected == arguments => return (Some((&stub.id, result)), None),
-            None => default = Some((stub.id.as_str(), result)),
+            Some(expected) if equivalent(catalog, tool, expected, arguments) => {
+                matched = Some((stub, result))
+            }
+            None => default = Some((stub, result)),
             Some(_) => {}
         }
     }
-    (None, default)
+    (matched, default)
 }
 
 pub fn resource_stub<'a>(

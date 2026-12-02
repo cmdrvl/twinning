@@ -195,6 +195,7 @@ fn stubs_answer_valid_requests_over_stdio_and_are_counted() {
     let report: Value =
         serde_json::from_str(&fs::read_to_string(report).expect("report")).expect("JSON");
     assert_eq!(report["tool"], "twinning");
+    assert!(report["session"].get("captured_calls").is_none());
     assert_eq!(
         report["session"]["response_stubs"],
         json!({ "deal-1": 1, "loan-7": 1, "lookup-a": 1, "lookup-default": 1,
@@ -208,8 +209,12 @@ fn stubs_answer_valid_requests_over_stdio_and_are_counted() {
 }
 
 /// Sends the conversation over HTTP from a `--run` child, and checks the answers.
-fn assert_http_answers(dir: &Path, mut command: Command) {
-    let bodies = requests()
+fn assert_http_answers(dir: &Path, command: Command) {
+    assert_answers(&http_answers(dir, command, &requests()));
+}
+
+fn http_answers(dir: &Path, mut command: Command, requests: &[Value]) -> Vec<Value> {
+    let bodies = requests
         .iter()
         .enumerate()
         .map(|(index, request)| write(dir, &format!("request-{index}.json"), request))
@@ -236,7 +241,179 @@ fn assert_http_answers(dir: &Path, mut command: Command) {
         .lines()
         .filter_map(|line| serde_json::from_str(line).ok())
         .collect();
-    assert_answers(&answers);
+    answers
+}
+
+#[test]
+fn nullable_anyof_preserves_constraints_and_required_fields() {
+    let mut m = manifest();
+    let nullable = json!({"anyOf":[{"type":"string","minLength":2},{"type":"null"}]});
+    let schema = &mut m["tools"][0]["inputSchema"];
+    schema["properties"]["id"] = nullable.clone();
+    schema["properties"]["optional"] = nullable;
+    schema["properties"]["unsupported"] = json!({"anyOf":[{"type":"integer"},{"type":"string"}]});
+    schema["properties"]["patterned"] =
+        json!({"anyOf":[{"type":"null"},{"type":"string","pattern":"x"}]});
+    let (_dir, path) = scratch(&m);
+    let inputs = [
+        json!({"id":null}),
+        json!({"id":"ok","optional":null}),
+        json!({}),
+        json!({"id":"x"}),
+        json!({"id":3}),
+        json!({"id":"ok","unsupported":3}),
+        json!({"id":"ok","patterned":null}),
+    ];
+    let calls = inputs
+        .into_iter()
+        .map(|args| call(1, "lookup", args))
+        .collect::<Vec<_>>();
+    let (out, responses) = stdio(mcp(&path), &calls);
+    assert!(out.status.success());
+    assert_eq!(responses.len(), calls.len());
+    for r in &responses[..2] {
+        assert_eq!(r["result"]["content"][0]["text"], "default");
+    }
+    for r in &responses[2..5] {
+        assert_eq!(r["error"]["code"], -32602);
+    }
+    for r in &responses[5..] {
+        assert_eq!(r["error"]["data"]["kind"], "unsupported_schema");
+    }
+}
+
+#[test]
+fn normalized_matching_is_explicit_and_ambiguous_recordings_refuse() {
+    let mut m = manifest();
+    m["tools"][0]["inputSchema"]["properties"]["limit"]["default"] = json!(2);
+    let inputs = [
+        json!({"id":"a","limit":2}),
+        json!({"id":"a"}),
+        json!({"id":"A","limit":2}),
+        json!({"id":"alias"}),
+        json!({"id":"other"}),
+        json!({"id":"alias","limit":3}),
+        json!({"id":4}),
+    ];
+    let calls = inputs
+        .into_iter()
+        .map(|args| call(1, "lookup", args))
+        .collect::<Vec<_>>();
+    for normalize in [false, true] {
+        if normalize {
+            m["x-twinning"] = json!({"tools":{"lookup":{"normalize":{
+                "limit":{"schema_default":true},"id":{"ascii_case_insensitive":true,"aliases":{"ALIAS":"a"}}}}}});
+        }
+        let (_dir, path) = scratch(&m);
+        let (out, results) = stdio(mcp(&path), &calls);
+        assert!(out.status.success());
+        assert_eq!(results.len(), 7);
+        for (index, r) in results[..6].iter().enumerate() {
+            let expected = if index == 0 || (normalize && index < 4) {
+                "exact"
+            } else {
+                "default"
+            };
+            assert_eq!(r["result"]["content"][0]["text"], expected, "{r}");
+        }
+        assert_eq!(results[6]["error"]["code"], -32602);
+    }
+    // A policy supplied after a manifest must also check collisions among earlier stubs.
+    let policy = m.as_object_mut().unwrap().remove("x-twinning").unwrap();
+    m["response_stubs"].as_array_mut().unwrap().push(
+        json!({"id":"collision","tool":"lookup","arguments_equals":{"id":"alias"},"content":[]}),
+    );
+    let (dir, path) = scratch(&m);
+    let overlay = write(dir.path(), "overlay.json", &json!({"x-twinning":policy}));
+    let mut cmd = mcp(&path);
+    cmd.arg("--stubs").arg(overlay);
+    let (out, _) = stdio(cmd, &[]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("collision"));
+}
+
+#[test]
+fn capture_overflow_counts_whole_calls_and_keeps_the_first_128() {
+    let mut m = manifest();
+    m["x-twinning"] = json!({"tools":{"lookup":{"capture":["limit"]}}});
+    let (dir, path) = scratch(&m);
+    let input = dir.path().join("calls.jsonl");
+    let mut file = fs::File::create(&input).unwrap();
+    for n in 0..130 {
+        writeln!(
+            file,
+            "{}",
+            call(n, "lookup", json!({"id":"unselected","limit":n}))
+        )
+        .unwrap();
+    }
+    drop(file);
+    let report = dir.path().join("report.json");
+    let output = mcp(&path)
+        .args(["--stdio", "--report"])
+        .arg(&report)
+        .stdin(fs::File::open(input).unwrap())
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let value: Value = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    let calls = value["session"]["captured_calls"].as_array().unwrap();
+    assert_eq!(calls.len(), 128);
+    assert_eq!(calls[127]["arguments"], json!({"limit":127}));
+    assert_eq!(value["session"]["capture_dropped"], 2);
+}
+
+#[test]
+fn scripted_outcomes_recover_and_capture_only_selected_valid_calls() {
+    let mut m = manifest();
+    m["tools"][0]["inputSchema"]["properties"]["private"] = json!({"type":"string"});
+    m["response_stubs"][0]["outcomes"] = json!(["timeout", "miss"]);
+    let exact = json!({"id":"a","limit":2});
+    let calls = vec![
+        call(1, "lookup", exact.clone()),
+        call(2, "typed", json!({})),
+        call(3, "lookup", json!({"id":77})),
+        call(4, "lookup", exact.clone()),
+        call(5, "lookup", exact),
+        call(
+            6,
+            "lookup",
+            json!({"id":"second","private":"unselected-marker"}),
+        ),
+        call(7, "lookup", json!({"id":"x".repeat(5000)})),
+    ];
+    m["x-twinning"] = json!({"tools":{"lookup":{"capture":["id"]}}});
+    for http in [false, true] {
+        let (dir, path) = scratch(&m);
+        let report = dir.path().join("report.json");
+        let mut cmd = mcp(&path);
+        cmd.arg("--report").arg(&report);
+        let answers = if http {
+            http_answers(dir.path(), cmd, &calls)
+        } else {
+            let (out, answers) = stdio(cmd, &calls);
+            assert!(out.status.success());
+            answers
+        };
+        assert_eq!(answers.len(), calls.len());
+        assert_eq!(
+            answers[0]["result"]["structuredContent"]["error_kind"],
+            "timeout"
+        );
+        assert_eq!(answers[0]["result"]["isError"], true);
+        assert_eq!(answers[2]["error"]["code"], -32602);
+        assert_eq!(answers[3]["result"]["content"][0]["text"], "default");
+        assert_eq!(answers[4]["result"]["content"][0]["text"], "exact");
+        let text = fs::read_to_string(report).unwrap();
+        assert!(!text.contains("unselected-marker"));
+        let report: Value = serde_json::from_str(&text).unwrap();
+        let entries: Vec<_> = ["a", "a", "a", "second"]
+            .map(|id| json!({"tool":"lookup","arguments":{"id":id}}))
+            .into();
+        assert_eq!(report["session"]["captured_calls"], json!(entries));
+        assert_eq!(report["session"]["capture_dropped"], 1);
+        assert_eq!(report["session"]["response_stubs"]["lookup-a"], 2);
+    }
 }
 
 #[test]

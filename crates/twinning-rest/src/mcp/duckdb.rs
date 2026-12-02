@@ -12,7 +12,7 @@ use duckdb::{AccessMode, Config, Connection, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlparser::{
-    ast::{ObjectName, Query, SetExpr, Statement, VisitMut, VisitorMut},
+    ast::{Expr, ObjectName, Query, SelectItem, SetExpr, Statement, VisitMut, VisitorMut},
     dialect::DuckDbDialect,
     parser::Parser,
 };
@@ -54,8 +54,26 @@ struct Bindings {
     max_rows: usize,
     #[serde(default = "byte_budget")]
     byte_budget: usize,
+    description_max_chars: Option<usize>,
+    #[serde(default)]
+    result_labels: ResultLabels,
     #[serde(default)]
     catalog: BTreeMap<String, Metadata>,
+}
+
+#[derive(Default, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum ResultLabels {
+    #[default]
+    Native,
+    Snowflake,
+}
+
+fn display_description(text: &str, limit: Option<usize>) -> &str {
+    match limit.and_then(|limit| text.char_indices().nth(limit)) {
+        Some((end, _)) => &text[..end],
+        None => text,
+    }
 }
 
 fn default_rows() -> usize {
@@ -315,7 +333,11 @@ impl State {
             Handler::RunQuery => {
                 let sql = string_arg(args, "sql")?;
                 let limit = self.limit(args)?;
-                let query = normalize_query(sql, self.bindings.database.as_deref())?;
+                let query = normalize_query(
+                    sql,
+                    self.bindings.database.as_deref(),
+                    self.bindings.result_labels,
+                )?;
                 if args.get("validate").and_then(Value::as_bool) == Some(true) {
                     self.connection
                         .query_row(&format!("EXPLAIN {query}"), [], |_| Ok(()))
@@ -442,7 +464,7 @@ impl State {
                 .map_err(sql_error)?;
             tables.push(json!({
                 "database": self.bindings.database, "schema": table.schema, "table": table.name,
-                "description": table.metadata.description, "row_count": count
+                "description": table.metadata.description.as_deref().map(|s| display_description(s, self.bindings.description_max_chars)), "row_count": count
             }));
         }
         let remaining = matches
@@ -480,7 +502,7 @@ impl State {
                 .find(|(key, _)| key.eq_ignore_ascii_case(&name));
             if let Some((_, metadata)) = metadata {
                 if let Some(description) = &metadata.description {
-                    column["description"] = json!(description);
+                    column["description"] = json!(display_description(description, self.bindings.description_max_chars));
                 }
                 if let Some(tags) = &metadata.tags {
                     column["tags"] = json!(tags);
@@ -491,7 +513,10 @@ impl State {
         let mut result = json!({"ok": true, "database": self.bindings.database,
             "schema": table.schema, "table": table.name, "columns": columns});
         if let Some(description) = &table.metadata.description {
-            result["description"] = json!(description);
+            result["description"] = json!(display_description(
+                description,
+                self.bindings.description_max_chars
+            ));
         }
         if let Some(contract) = &table.metadata.query_contract {
             result["query_contract"] = contract.clone();
@@ -500,8 +525,36 @@ impl State {
     }
 
     fn run(&mut self, original: &str, query: &str, limit: usize) -> CallResult {
+        // Native mode uses DuckDB's subquery labels, including its duplicate-name suffixes.
+        // Inspect the original projection in Snowflake mode so a collision is visible.
+        let describe = match self.bindings.result_labels {
+            ResultLabels::Native => format!("DESCRIBE SELECT * FROM ({query}) AS twin_rows"),
+            ResultLabels::Snowflake => format!("DESCRIBE {query}"),
+        };
+        let fields = self
+            .connection
+            .prepare(&describe)
+            .and_then(|mut stmt| {
+                stmt.query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<duckdb::Result<Vec<_>>>()
+            })
+            .map_err(|cause| self.query_error(cause, original))?;
+        if self.bindings.result_labels == ResultLabels::Snowflake {
+            let mut seen = BTreeSet::new();
+            if let Some((label, _)) = fields
+                .iter()
+                .find(|(label, _)| !seen.insert(label.to_ascii_uppercase()))
+            {
+                return Err(error(
+                    "ambiguous_result_label",
+                    format!("duplicate result label {label}; use distinct aliases"),
+                ));
+            }
+        }
         let result = self
-            .collect(original, query)
+            .collect(original, query, fields)
             .map_err(|cause| self.query_error(cause, original))?;
         if result.rows.is_empty() && !result.fully_cached {
             return Err(error(
@@ -523,15 +576,12 @@ impl State {
         Ok(page)
     }
 
-    fn collect(&self, original: &str, query: &str) -> duckdb::Result<QueryResult> {
-        let mut statement = self
-            .connection
-            .prepare(&format!("DESCRIBE SELECT * FROM ({query}) AS twin_rows"))?;
-        let fields = statement
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })?
-            .collect::<duckdb::Result<Vec<_>>>()?;
+    fn collect(
+        &self,
+        original: &str,
+        query: &str,
+        fields: Vec<(String, String)>,
+    ) -> duckdb::Result<QueryResult> {
         // Wide decimals are strings on the wire so JSON consumers retain every digit.
         let wide_decimals = fields
             .iter()
@@ -780,6 +830,7 @@ fn sql_error(cause: duckdb::Error) -> Value {
 #[derive(Default)]
 struct ReadQuery<'a> {
     database: Option<&'a str>,
+    labels: ResultLabels,
     relations: BTreeSet<String>,
 }
 
@@ -789,6 +840,9 @@ impl VisitorMut for ReadQuery<'_> {
     fn pre_visit_query(&mut self, query: &mut Query) -> ControlFlow<()> {
         if !read_body(&query.body) || !query.locks.is_empty() {
             return ControlFlow::Break(());
+        }
+        if self.labels == ResultLabels::Snowflake {
+            snowflake_projection(&mut query.body);
         }
         ControlFlow::Continue(())
     }
@@ -851,9 +905,51 @@ fn parse_read(sql: &str, visitor: &mut ReadQuery<'_>) -> std::result::Result<Sta
     Ok(statement)
 }
 
-fn normalize_query(sql: &str, database: Option<&str>) -> std::result::Result<String, Value> {
+fn snowflake_projection(body: &mut SetExpr) {
+    match body {
+        SetExpr::Select(select) => {
+            for item in &mut select.projection {
+                let label = match item {
+                    SelectItem::ExprWithAlias { alias, .. } => {
+                        if alias.quote_style.is_none() {
+                            alias.value.make_ascii_uppercase();
+                        }
+                        continue;
+                    }
+                    SelectItem::UnnamedExpr(Expr::Identifier(id)) => Some(id),
+                    SelectItem::UnnamedExpr(Expr::CompoundIdentifier(ids)) => ids.last_mut(),
+                    _ => None,
+                };
+                if let Some(id) = label {
+                    let mut alias = id.clone();
+                    if alias.quote_style.is_none() {
+                        alias.value.make_ascii_uppercase();
+                    }
+                    if let SelectItem::UnnamedExpr(expr) = item {
+                        *item = SelectItem::ExprWithAlias {
+                            expr: expr.clone(),
+                            alias,
+                        };
+                    }
+                }
+            }
+        }
+        SetExpr::SetOperation { left, right, .. } => {
+            snowflake_projection(left);
+            snowflake_projection(right);
+        }
+        _ => {}
+    }
+}
+
+fn normalize_query(
+    sql: &str,
+    database: Option<&str>,
+    labels: ResultLabels,
+) -> std::result::Result<String, Value> {
     let mut visitor = ReadQuery {
         database,
+        labels,
         ..ReadQuery::default()
     };
     Ok(parse_read(sql, &mut visitor)?.to_string())
