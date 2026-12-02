@@ -14,15 +14,12 @@ use crate::{
 };
 
 use super::{
-    catalog::{
-        McpCatalog, load_mcp_catalog_from_manifest, load_mcp_catalog_from_server,
-        load_mcp_stub_file,
-    },
+    catalog::McpCatalog,
     dispatcher::{
         AnswerKind, JSONRPC_PARSE_ERROR, JsonRpcError, JsonRpcRequest, JsonRpcResponse,
-        ToolExecutability, classify_tool_executability, dispatch_with_kind,
+        ToolExecutability, classify_tool_executability, dispatch_with_kind, response_is_refusal,
     },
-    listener::{McpCatalogInput, McpConfig},
+    listener::{McpConfig, load_catalog},
     report::{McpProtocolVersionLog, McpReport, McpRequestLog, McpSessionLog, McpToolCallOutcome},
     version::negotiate_initialize_protocol,
 };
@@ -41,10 +38,7 @@ pub fn run_stdio(config: McpConfig) -> Result<Execution, Box<dyn std::error::Err
 }
 
 fn run_stdio_inner(config: McpConfig) -> RefusalResult<Execution> {
-    let mut catalog = load_catalog(&config.source)?;
-    if let Some(path) = &config.stubs_path {
-        load_mcp_stub_file(&mut catalog, path)?;
-    }
+    let catalog = load_catalog(&config)?;
     let mut session_log = McpSessionLog::default();
     let stdin = io::stdin();
     let mut stdout = io::stdout().lock();
@@ -110,7 +104,7 @@ fn handle_jsonrpc_line(line: &str, catalog: &McpCatalog) -> StdioDispatchOutcome
     let (response, answer) = dispatch_with_kind(request, catalog);
     let refusal = response
         .as_ref()
-        .is_some_and(|response| response.error.is_some());
+        .is_some_and(|response| response_is_refusal(response, &answer));
 
     StdioDispatchOutcome {
         response,
@@ -121,13 +115,6 @@ fn handle_jsonrpc_line(line: &str, catalog: &McpCatalog) -> StdioDispatchOutcome
             answer,
             protocol_version,
         },
-    }
-}
-
-fn load_catalog(source: &McpCatalogInput) -> RefusalResult<McpCatalog> {
-    match source {
-        McpCatalogInput::LiveServer { command } => load_mcp_catalog_from_server(command),
-        McpCatalogInput::Manifest { path } => load_mcp_catalog_from_manifest(path),
     }
 }
 
@@ -329,6 +316,8 @@ mod tests {
                 path: "mcp.json".to_owned(),
             },
             response_stubs: Vec::new(),
+            #[cfg(feature = "mcp-duckdb")]
+            data: None,
         }
     }
 

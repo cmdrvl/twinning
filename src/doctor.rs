@@ -288,6 +288,13 @@ fn capabilities_report() -> CapabilitiesReport {
                 read_only: false,
                 description: "Starts a Model Context Protocol JSON-RPC 2.0 twin from a live MCP server or static manifest. Key flags: --server (live introspection command), --manifest (static JSON manifest), --stubs (response stubs to replay), --stdio (stdio transport), --run, --serve, --report, --auth-mode, --port (default 9878). Supports tools, resources, and prompts catalog; auth enforcement; request logging.",
             },
+            #[cfg(feature = "mcp-duckdb")]
+            CommandCapability {
+                command: "twinning mcp --manifest <FILE> --duckdb <PATH> --data-handlers <FILE>",
+                output: "MCP tool results and twinning.mcp-report.v0 JSON",
+                read_only: true,
+                description: "The mcp-duckdb feature runs read-only analytical tool calls over a local DuckDB database or staged CSV/Parquet files. Works over HTTP, --run, and --stdio.",
+            },
             CommandCapability {
                 command: "twinning snowflake --schema <FILE> --json",
                 output: "twinning.snowflake-report.v0 JSON",

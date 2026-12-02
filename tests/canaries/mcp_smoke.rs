@@ -41,6 +41,8 @@ fn mcp_smoke() {
             path: manifest_path.clone(),
         },
         stubs_path: None,
+        #[cfg(feature = "mcp-duckdb")]
+        data: None,
         host: "127.0.0.1".to_owned(),
         port: 0,
         auth_mode: RestAuthMode::Bypass,

@@ -41,7 +41,7 @@ use super::{
     dispatcher::{
         AnswerKind, JSONRPC_INVALID_REQUEST, JSONRPC_PARSE_ERROR, JSONRPC_SERVER_ERROR,
         JsonRpcError, JsonRpcRequest, JsonRpcResponse, ToolExecutability,
-        classify_tool_executability, dispatch_with_kind,
+        classify_tool_executability, dispatch_with_kind, response_is_refusal,
     },
     report::{McpProtocolVersionLog, McpReport, McpRequestLog, McpSessionLog, McpToolCallOutcome},
     version::negotiate_initialize_protocol,
@@ -54,6 +54,8 @@ pub struct McpConfig {
     pub source: McpCatalogInput,
     /// A file of response stubs, added to any the manifest declares.
     pub stubs_path: Option<PathBuf>,
+    #[cfg(feature = "mcp-duckdb")]
+    pub data: Option<(PathBuf, PathBuf)>,
     pub host: String,
     pub port: u16,
     pub auth_mode: RestAuthMode,
@@ -226,6 +228,14 @@ fn listen(config: &McpConfig, state: Arc<McpSharedState>) -> RefusalResult<Runni
 }
 
 fn build_shared_state(config: &McpConfig) -> RefusalResult<Arc<McpSharedState>> {
+    Ok(Arc::new(McpSharedState {
+        catalog: Arc::new(load_catalog(config)?),
+        auth_mode: config.auth_mode,
+        session_log: Arc::new(Mutex::new(McpSessionLog::default())),
+    }))
+}
+
+pub(super) fn load_catalog(config: &McpConfig) -> RefusalResult<McpCatalog> {
     let mut catalog = match &config.source {
         McpCatalogInput::LiveServer { command } => load_mcp_catalog_from_server(command)?,
         McpCatalogInput::Manifest { path } => load_mcp_catalog_from_manifest(path)?,
@@ -234,11 +244,11 @@ fn build_shared_state(config: &McpConfig) -> RefusalResult<Arc<McpSharedState>> 
         load_mcp_stub_file(&mut catalog, path)?;
     }
 
-    Ok(Arc::new(McpSharedState {
-        catalog: Arc::new(catalog),
-        auth_mode: config.auth_mode,
-        session_log: Arc::new(Mutex::new(McpSessionLog::default())),
-    }))
+    #[cfg(feature = "mcp-duckdb")]
+    if let Some((dataset, bindings)) = &config.data {
+        catalog.data = Some(super::duckdb::DataTools::open(dataset, bindings, &catalog)?);
+    }
+    Ok(catalog)
 }
 
 fn serve_on_current_thread(
@@ -356,7 +366,7 @@ fn handle_jsonrpc_inner(
     let (response, answer) = dispatch_with_kind(request, &state.catalog);
     let refusal = response
         .as_ref()
-        .is_some_and(|response| response.error.is_some());
+        .is_some_and(|response| response_is_refusal(response, &answer));
     let log = McpRequestLog {
         method: Some(method),
         refusal,
@@ -626,6 +636,8 @@ mod tests {
                 path: manifest_path.clone(),
             },
             stubs_path: None,
+            #[cfg(feature = "mcp-duckdb")]
+            data: None,
             host: "127.0.0.1".to_owned(),
             port: 0,
             auth_mode: RestAuthMode::Bypass,

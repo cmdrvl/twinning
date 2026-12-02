@@ -85,6 +85,9 @@ pub struct McpCatalog {
     /// Test data the twin replays. Not part of the contract, so not in `catalog_hash`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub response_stubs: Vec<McpResponseStub>,
+    #[cfg(feature = "mcp-duckdb")]
+    #[serde(skip)]
+    pub(super) data: Option<super::duckdb::DataTools>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -366,6 +369,8 @@ fn build_catalog(
         catalog_hash,
         source,
         response_stubs: Vec::new(),
+        #[cfg(feature = "mcp-duckdb")]
+        data: None,
     })
 }
 

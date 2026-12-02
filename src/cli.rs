@@ -369,6 +369,16 @@ pub struct McpArgs {
     #[arg(long, value_name = "FILE")]
     pub stubs: Option<PathBuf>,
 
+    /// Local DuckDB database or staged CSV/Parquet directory
+    #[cfg(feature = "mcp-duckdb")]
+    #[arg(long, requires = "data_handlers")]
+    pub duckdb: Option<PathBuf>,
+
+    /// JSON file binding MCP tools to DuckDB handlers
+    #[cfg(feature = "mcp-duckdb")]
+    #[arg(long, requires = "duckdb")]
+    pub data_handlers: Option<PathBuf>,
+
     /// MCP HTTP listen host
     #[arg(long, default_value = "127.0.0.1")]
     pub host: String,

@@ -47,6 +47,8 @@ pub struct McpCatalogReport {
     pub prompt_count: usize,
     pub tools_stubbable: usize,
     pub tools_unsupported: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tools_duckdb: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -68,6 +70,12 @@ pub struct McpSessionSummary {
 pub struct McpToolCallSummary {
     pub stubbable: u64,
     pub unsupported: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub duckdb: u64,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,7 +116,7 @@ pub struct McpProtocolVersionLog {
 impl McpReport {
     pub fn new(catalog: &McpCatalog, session: McpSessionSummary) -> Self {
         let warnings = protocol_warnings(&session.protocol_versions);
-        let policy_signals = [
+        let mut policy_signals: BTreeMap<_, _> = [
             ("request_count", session.request_count as u64),
             ("refusal_count", session.refusal_count),
             ("unsupported_tool_calls", session.tool_calls.unsupported),
@@ -126,6 +134,9 @@ impl McpReport {
         .into_iter()
         .map(|(name, count)| (name.to_owned(), count))
         .collect();
+        if session.tool_calls.duckdb > 0 {
+            policy_signals.insert("duckdb_tool_calls".to_owned(), session.tool_calls.duckdb);
+        }
         Self {
             tool: report_tool(),
             version: MCP_REPORT_VERSION.to_owned(),
@@ -136,7 +147,7 @@ impl McpReport {
             warnings,
             run: None,
             next_step: String::from(
-                "Inspect tool executability. Tools with no output schema return unsupported_shape; add outputSchema to the MCP server definition to enable stub execution.",
+                "Inspect tool executability and session counts. Schema-generated stubs require an output schema; declared response stubs and DuckDB bindings can answer tools without one.",
             ),
         }
     }
@@ -158,12 +169,26 @@ impl McpReport {
 
 impl McpCatalogReport {
     pub fn from_catalog(catalog: &McpCatalog) -> Self {
-        let tools_stubbable = catalog
-            .tools
-            .iter()
-            .filter(|tool| classify_tool_executability(tool) == ToolExecutability::Stubbable)
-            .count();
-        let tools_unsupported = catalog.tools.len().saturating_sub(tools_stubbable);
+        let mut tools_stubbable = 0;
+        let mut tools_unsupported = 0;
+        let tools_duckdb = 0;
+        #[cfg(feature = "mcp-duckdb")]
+        let mut tools_duckdb = tools_duckdb;
+        for tool in &catalog.tools {
+            #[cfg(feature = "mcp-duckdb")]
+            if catalog
+                .data
+                .as_ref()
+                .is_some_and(|data| data.handles(&tool.name))
+            {
+                tools_duckdb += 1;
+                continue;
+            }
+            match classify_tool_executability(tool) {
+                ToolExecutability::Stubbable => tools_stubbable += 1,
+                ToolExecutability::UnsupportedShape => tools_unsupported += 1,
+            }
+        }
 
         Self {
             source: source_label(&catalog.source).to_owned(),
@@ -175,6 +200,7 @@ impl McpCatalogReport {
             prompt_count: catalog.prompts.len(),
             tools_stubbable,
             tools_unsupported,
+            tools_duckdb,
         }
     }
 }
@@ -204,6 +230,8 @@ impl McpSessionLog {
                     *summary.response_stubs.entry(stub.clone()).or_insert(0) += 1;
                 }
                 AnswerKind::ArgumentsRefused => summary.argument_refusals += 1,
+                #[cfg(feature = "mcp-duckdb")]
+                AnswerKind::DuckDb => summary.tool_calls.duckdb += 1,
                 AnswerKind::Other => match request.tool_call {
                     Some(McpToolCallOutcome::Stubbable) => summary.tool_calls.stubbable += 1,
                     Some(McpToolCallOutcome::Unsupported) => summary.tool_calls.unsupported += 1,
@@ -300,6 +328,8 @@ mod tests {
                 path: "mcp.json".to_owned(),
             },
             response_stubs: Vec::new(),
+            #[cfg(feature = "mcp-duckdb")]
+            data: None,
         };
         let mut session = McpSessionLog::default().summary();
         session.request_count = 7;
@@ -358,6 +388,8 @@ mod tests {
                 path: "mcp.json".to_owned(),
             },
             response_stubs: Vec::new(),
+            #[cfg(feature = "mcp-duckdb")]
+            data: None,
         };
         let mut log = McpSessionLog::default();
         log.record(McpRequestLog {
@@ -404,6 +436,8 @@ mod tests {
                 path: "mcp.json".to_owned(),
             },
             response_stubs: Vec::new(),
+            #[cfg(feature = "mcp-duckdb")]
+            data: None,
         };
         let mut log = McpSessionLog::default();
         log.record(McpRequestLog {

@@ -218,6 +218,8 @@ pub fn mcp_config_from_args(args: &crate::cli::McpArgs, json: bool) -> RefusalRe
     Ok(McpConfig {
         source,
         stubs_path: args.stubs.clone(),
+        #[cfg(feature = "mcp-duckdb")]
+        data: args.duckdb.clone().zip(args.data_handlers.clone()),
         host: args.host.clone(),
         port: args.port,
         auth_mode: args.auth_mode,
@@ -618,6 +620,10 @@ mod tests {
             server: None,
             manifest: None,
             stubs: None,
+            #[cfg(feature = "mcp-duckdb")]
+            duckdb: None,
+            #[cfg(feature = "mcp-duckdb")]
+            data_handlers: None,
             host: "127.0.0.1".to_owned(),
             port: 9878,
             auth_mode: RestAuthMode::Shape,
@@ -637,6 +643,10 @@ mod tests {
             server: Some("server".to_owned()),
             manifest: Some("manifest.json".into()),
             stubs: None,
+            #[cfg(feature = "mcp-duckdb")]
+            duckdb: None,
+            #[cfg(feature = "mcp-duckdb")]
+            data_handlers: None,
             host: "127.0.0.1".to_owned(),
             port: 9878,
             auth_mode: RestAuthMode::Shape,

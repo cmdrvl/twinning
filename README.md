@@ -785,6 +785,53 @@ The report counts hits by id in `session.response_stubs`. Stubbed calls and
 refused arguments are not counted in `session.tool_calls`. Stubs do not change
 `catalog_hash`.
 
+### DuckDB data tools
+
+The `mcp-duckdb` Cargo feature is included in `all` and in release builds.
+
+```sh
+twinning mcp --manifest data-mcp.json --duckdb ./staged \
+  --data-handlers handlers.json --stdio
+```
+
+Pass a local DuckDB database or a directory with files named
+`<schema>/<table>.parquet` or `<schema>/<table>.csv`. The twin opens database
+files read-only and copies directory input into memory at startup. Query-time
+external file and network access are disabled. Both flags also work with
+HTTP and `--run`.
+
+`handlers.json` binds tools already declared in the MCP manifest.
+
+```json
+{
+  "database": "edgar_db",
+  "default_rows": 100,
+  "max_rows": 1000,
+  "byte_budget": 262144,
+  "handlers": {
+    "edgar_data__run_query": "run_query",
+    "edgar_data__list_tables": "list_tables",
+    "edgar_data__describe_table": "describe_table",
+    "edgar_data__sample_rows": "sample_rows",
+    "edgar_data__fetch_result": "fetch_result"
+  }
+}
+```
+
+Exact-match response stubs take precedence, followed by DuckDB handlers and
+then default stubs. `run_query` accepts a single read-only DuckDB SELECT,
+including CTEs and joins. Use `validate: true` to check its plan and
+`ORDER BY` when row order matters. A configured database name also works as
+a three-part relation prefix. The optional `catalog` object is keyed by
+`schema.table` and accepts `description`, `query_contract`, and a `columns`
+object with descriptions and tags keyed by column name.
+
+`fetch_result` pages the retained prefix of a truncated query. The process
+retains up to four results, each capped at 10,000 rows or 4 MiB of row JSON.
+When the cache limit prevents counting the full result, `rows_total` is
+null. Handles expire on eviction or process exit. The MCP session report
+counts these calls in `session.tool_calls.duckdb` and `policy_signals.duckdb_tool_calls`.
+
 ### REST and MCP reports in `assess`
 
 `twinning.rest-report.v0` and `twinning.mcp-report.v0` carry
@@ -1112,6 +1159,7 @@ Refusals are structured errors with exit code `2`. Each includes a code, message
 | `E_SEED_SOURCE_COMPOSITION` | `--seed` combined with `--materialize-source-url` | Pick one source for v1 |
 | `E_SEED_JSONL` | Seed JSONL is malformed or violates catalog/constraint rules | Regenerate or fix seed rows |
 | `E_REST_INVALID_X_TWINNING` | REST `x-twinning` response stubs are malformed or target no mounted route | Fix the OpenAPI `x-twinning` extension |
+| `E_MCP_DUCKDB` | DuckDB dataset or tool binding cannot be loaded | Check staged files and tool bindings |
 | `E_TWIN_PAIR_PROOF` | Twin-pair proof inputs or query fixture are incompatible | Use snapshots with the same schema/catalog/declaration and a supported query fixture |
 | `E_SERIALIZATION` | Internal JSON rendering failure | Report bug |
 

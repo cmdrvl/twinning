@@ -1,7 +1,7 @@
 {
   "schema_version": "operator.v0",
   "name": "twinning",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Interface twin bootstrap: parse DDL, prepare deterministic twin artifacts, and stage bounded-memory tournament twins plus heavier replay backends",
   "repository": "https://github.com/cmdrvl/twinning",
   "license": "MIT",
@@ -25,6 +25,7 @@
       "twinning rest --spec <FILE> --json",
       "twinning mcp --server <COMMAND> [--json]",
       "twinning mcp --manifest <FILE> [--stubs <FILE>] [--json]",
+      "twinning mcp --manifest <FILE> --duckdb <PATH> --data-handlers <FILE> [--stdio] (requires mcp-duckdb)",
       "twinning snowflake --schema <FILE> [--json]",
       "twinning proof twin-pair --left LEFT.twin --right RIGHT.twin --queries cases.json --json",
       "twinning proof twin-pair orchestrate --manifest proof-run.json --json",
@@ -198,6 +199,18 @@
       "flag": "--stubs",
       "type": "file_path",
       "description": "MCP: JSON file of response stubs for tools/call and resources/read, added to the manifest's"
+    },
+    {
+      "name": "duckdb",
+      "flag": "--duckdb",
+      "type": "file_path",
+      "description": "MCP DuckDB: local database file or staged CSV/Parquet directory"
+    },
+    {
+      "name": "data_handlers",
+      "flag": "--data-handlers",
+      "type": "file_path",
+      "description": "MCP DuckDB: JSON bindings from declared tool names to read-only handlers"
     },
     {
       "name": "restore",

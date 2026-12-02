@@ -5,7 +5,7 @@ use serde_json::{Map as JsonMap, Value as JsonValue, json};
 
 use super::{
     catalog::{McpCatalog, McpPrompt, McpResource, McpTool},
-    stubs::{resource_stub, tool_stub},
+    stubs::{resource_stub, tool_stubs},
     version::negotiate_initialize_protocol,
 };
 
@@ -56,7 +56,20 @@ pub enum AnswerKind {
     ResponseStub(String),
     /// A `tools/call` whose arguments the tool's `inputSchema` rejects.
     ArgumentsRefused,
+    #[cfg(feature = "mcp-duckdb")]
+    DuckDb,
     Other,
+}
+
+pub(super) fn response_is_refusal(response: &JsonRpcResponse, _answer: &AnswerKind) -> bool {
+    #[cfg(feature = "mcp-duckdb")]
+    if *_answer == AnswerKind::DuckDb {
+        return response
+            .result
+            .as_ref()
+            .is_some_and(|result| result["isError"] == true);
+    }
+    response.error.is_some()
 }
 
 pub fn dispatch(request: JsonRpcRequest, catalog: &McpCatalog) -> Option<JsonRpcResponse> {
@@ -208,7 +221,19 @@ fn tools_call_response(
         );
     }
 
-    if let Some((stub, result)) = tool_stub(catalog, name, &call_arguments(params)) {
+    let arguments = call_arguments(params);
+    let (exact, default) = tool_stubs(catalog, name, &arguments);
+    #[cfg(feature = "mcp-duckdb")]
+    if exact.is_none()
+        && let Some(result) = catalog
+            .data
+            .as_ref()
+            .and_then(|data| data.call(name, &arguments))
+    {
+        *kind = AnswerKind::DuckDb;
+        return result_response(id, result);
+    }
+    if let Some((stub, result)) = exact.or(default) {
         *kind = AnswerKind::ResponseStub(stub.to_owned());
         return result_response(id, result.clone());
     }
@@ -1080,6 +1105,8 @@ mod tests {
                 path: "mcp.json".to_owned(),
             },
             response_stubs: Vec::new(),
+            #[cfg(feature = "mcp-duckdb")]
+            data: None,
         }
     }
 }

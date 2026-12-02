@@ -214,13 +214,20 @@ fn same_match(left: &McpStubTarget, right: &McpStubTarget) -> bool {
     }
 }
 
-/// The stub for a call: one whose `arguments_equals` is the arguments, else the tool's default.
-/// The caller has already validated the arguments.
-pub fn tool_stub<'a>(
+type StubHit<'a> = Option<(&'a str, &'a JsonValue)>;
+
+/// Returns an exact match or the default stub for a validated call.
+pub fn tool_stub<'a>(catalog: &'a McpCatalog, tool: &str, arguments: &JsonValue) -> StubHit<'a> {
+    let (exact, default) = tool_stubs(catalog, tool, arguments);
+    exact.or(default)
+}
+
+/// Returns the exact and default candidates separately for dynamic dispatch.
+pub(super) fn tool_stubs<'a>(
     catalog: &'a McpCatalog,
     tool: &str,
     arguments: &JsonValue,
-) -> Option<(&'a str, &'a JsonValue)> {
+) -> (StubHit<'a>, StubHit<'a>) {
     let mut default = None;
     for stub in &catalog.response_stubs {
         let McpStubTarget::Tool {
@@ -235,12 +242,12 @@ pub fn tool_stub<'a>(
             continue;
         }
         match arguments_equals {
-            Some(expected) if expected == arguments => return Some((&stub.id, result)),
+            Some(expected) if expected == arguments => return (Some((&stub.id, result)), None),
             None => default = Some((stub.id.as_str(), result)),
             Some(_) => {}
         }
     }
-    default
+    (None, default)
 }
 
 pub fn resource_stub<'a>(

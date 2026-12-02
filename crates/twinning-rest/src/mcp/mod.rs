@@ -2,6 +2,8 @@
 
 pub mod catalog;
 pub mod dispatcher;
+#[cfg(feature = "mcp-duckdb")]
+mod duckdb;
 pub mod listener;
 pub mod report;
 pub mod stdio;
