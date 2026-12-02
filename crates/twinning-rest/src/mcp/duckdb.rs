@@ -244,10 +244,9 @@ fn open_dataset(path: &Path) -> Result<Connection> {
             if !seen.insert(qualified.to_ascii_lowercase()) {
                 return Err(format!("duplicate staged table {qualified}").into());
             }
-            let source = file.canonicalize()?;
-            let source = source.to_str().ok_or("staged path is not UTF-8")?;
-            // The startup path is trusted; escape both SQL literals and DuckDB glob syntax.
-            // A LIST argument does not disable glob expansion, so refuse glob characters.
+            // Normal Windows paths avoid the '?' in canonicalize's verbatim prefix.
+            let source = file.to_str().ok_or("staged path is not UTF-8")?;
+            // DuckDB expands globs even with a LIST argument.
             if source.contains(['*', '?', '[', ']']) {
                 return Err(format!("glob characters in staged path {source}").into());
             }

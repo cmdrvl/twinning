@@ -102,6 +102,21 @@ jobs:
         if: matrix.use_cross == false
         run: cargo build --release --locked --features all --target ${{ matrix.target }}
 
+      - name: Smoke test Windows DuckDB staging
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path duckdb-smoke/data/warehouse -Force | Out-Null
+          @("deal_id,amount", "1,14", "2,27") | Set-Content -Encoding utf8 duckdb-smoke/data/warehouse/loans.csv
+          '{"serverInfo":{"name":"smoke","version":"1"},"tools":[{"name":"sql","inputSchema":{"type":"object"}}]}' |
+            Set-Content -Encoding utf8 duckdb-smoke/manifest.json
+          '{"handlers":{"sql":"run_query"}}' | Set-Content -Encoding utf8 duckdb-smoke/handlers.json
+          $response = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"sql","arguments":{"sql":"SELECT sum(amount) AS total FROM warehouse.loans"}}}' |
+            & "./target/${{ matrix.target }}/release/twinning.exe" mcp --stdio --manifest duckdb-smoke/manifest.json --duckdb duckdb-smoke/data --data-handlers duckdb-smoke/handlers.json
+          if ($LASTEXITCODE -ne 0) { throw "DuckDB startup failed: $response" }
+          $result = ($response | ConvertFrom-Json).result.structuredContent
+          if ($result.ok -ne $true -or $result.rows[0].total -ne 41) { throw "Unexpected DuckDB result: $response" }
+
       - name: Build MCP binary (cross)
         if: matrix.use_cross
         run: cross build --release --locked -p twinning-mcp --target ${{ matrix.target }}
