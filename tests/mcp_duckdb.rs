@@ -280,6 +280,10 @@ fn http_run_child_uses_the_same_data_and_report() {
         "curl -fsS -H 'Content-Type: application/json' --data @request.json \"$MCP_BASE_URL/\" > answer.json",
     ]).output().unwrap();
     assert!(output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("5 DuckDB-backed"),
+        "{output:?}"
+    );
     let answer: Value =
         serde_json::from_slice(&fs::read(dir.path().join("answer.json")).unwrap()).unwrap();
     assert_eq!(

@@ -43,7 +43,10 @@ use super::{
         JsonRpcError, JsonRpcRequest, JsonRpcResponse, ToolExecutability,
         classify_tool_executability, dispatch_with_kind, response_is_refusal,
     },
-    report::{McpProtocolVersionLog, McpReport, McpRequestLog, McpSessionLog, McpToolCallOutcome},
+    report::{
+        McpCatalogReport, McpProtocolVersionLog, McpReport, McpRequestLog, McpSessionLog,
+        McpToolCallOutcome,
+    },
     version::negotiate_initialize_protocol,
 };
 
@@ -196,25 +199,19 @@ fn listen(config: &McpConfig, state: Arc<McpSharedState>) -> RefusalResult<Runni
         .map_err(|error| Box::new(refusal::runtime_io("mcp_listener_bind", error)))?;
 
     if !config.json {
+        let catalog = McpCatalogReport::from_catalog(&state.catalog);
+        let duckdb = if catalog.tools_duckdb > 0 {
+            format!("{} DuckDB-backed, ", catalog.tools_duckdb)
+        } else {
+            String::new()
+        };
         eprintln!(
-            "MCP twin ready - {} tools ({} stubbable, {} unsupported), {} resources, {} prompts",
-            state.catalog.tools.len(),
-            state
-                .catalog
-                .tools
-                .iter()
-                .filter(|tool| classify_tool_executability(tool) == ToolExecutability::Stubbable)
-                .count(),
-            state
-                .catalog
-                .tools
-                .iter()
-                .filter(
-                    |tool| classify_tool_executability(tool) == ToolExecutability::UnsupportedShape
-                )
-                .count(),
-            state.catalog.resources.len(),
-            state.catalog.prompts.len()
+            "MCP twin ready - {} tools ({duckdb}{} stubbable, {} unsupported), {} resources, {} prompts",
+            catalog.tool_count,
+            catalog.tools_stubbable,
+            catalog.tools_unsupported,
+            catalog.resource_count,
+            catalog.prompt_count
         );
         eprintln!("Listening on http://{addr}");
     }
