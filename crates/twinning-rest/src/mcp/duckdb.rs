@@ -512,11 +512,38 @@ impl State {
         let mut statement = self
             .connection
             .prepare(&format!("DESCRIBE SELECT * FROM ({query}) AS twin_rows"))?;
-        let columns = statement
-            .query_map([], |row| row.get(0))?
-            .collect::<duckdb::Result<Vec<String>>>()?;
+        let fields = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<duckdb::Result<Vec<_>>>()?;
+        // Wide decimals are strings on the wire so JSON consumers retain every digit.
+        let wide_decimals = fields
+            .iter()
+            .filter_map(|(name, kind)| {
+                let (width, _) = kind.strip_prefix("DECIMAL(")?.split_once(',')?;
+                (width.parse::<u8>().ok()? > 15).then(|| {
+                    let column = identifier(name);
+                    format!("CAST({column} AS VARCHAR) AS {column}")
+                })
+            })
+            .collect::<Vec<_>>();
+        let select = if wide_decimals.is_empty() {
+            "*".to_owned()
+        } else {
+            format!("* REPLACE ({})", wide_decimals.join(", "))
+        };
+        let mut row_alias = "twin_rows".to_owned();
+        while fields
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case(&row_alias))
+        {
+            row_alias.push('_');
+        }
+        let columns = fields.into_iter().map(|(name, _)| name).collect();
         let mut statement = self.connection.prepare(&format!(
-            "SELECT to_json(twin_rows) FROM ({query}) AS twin_rows LIMIT {}",
+            "SELECT to_json({row_alias}) FROM
+             (SELECT {select} FROM ({query}) AS twin_query LIMIT {}) AS {row_alias}",
             MAX_CACHED_ROWS + 1
         ))?;
         let mut query_rows = statement.query([])?;
@@ -862,15 +889,14 @@ mod tests {
                 method: "tools/call".into(),
                 id: Some(json!(1)),
                 params: Some(json!({"name": "sql", "arguments": {
-                    "sql": "SELECT sum(amount) AS total, 9007199254740992.25::DECIMAL(25,2) AS precise FROM loans.deals JOIN loans.payments ON id = deal_id WHERE region = 'OH'"
+                    "sql": "SELECT sum(amount) AS twin_rows, 9007199254740992.25::DECIMAL(25,2) AS precise FROM loans.deals JOIN loans.payments ON id = deal_id WHERE region = 'OH'"
                 }})),
             },
             &catalog,
         ).unwrap();
         assert_eq!(
             response.result.unwrap()["structuredContent"]["rows"],
-            serde_json::from_str::<Value>(r#"[{"total":35,"precise":9007199254740992.25}]"#)
-                .unwrap()
+            json!([{"twin_rows": 35, "precise": "9007199254740992.25"}])
         );
 
         let readonly = open_dataset(&database).unwrap();

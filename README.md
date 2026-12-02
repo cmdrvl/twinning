@@ -822,7 +822,8 @@ Exact-match response stubs take precedence, followed by DuckDB handlers and
 then default stubs. `run_query` accepts a single read-only DuckDB SELECT,
 including CTEs and joins. Use `validate: true` to check its plan and
 `ORDER BY` when row order matters. A configured database name also works as
-a three-part relation prefix. The optional `catalog` object is keyed by
+a three-part relation prefix. Decimal columns wider than 15 digits are returned
+as strings to preserve their precision. The optional `catalog` object is keyed by
 `schema.table` and accepts `description`, `query_contract`, and a `columns`
 object with descriptions and tags keyed by column name.
 

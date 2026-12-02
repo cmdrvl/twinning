@@ -10,7 +10,7 @@ repository = "https://github.com/cmdrvl/twinning"
 
 [features]
 mcp = []
-mcp-duckdb = ["mcp", "dep:duckdb", "dep:sqlparser", "dep:uuid", "serde_json/arbitrary_precision"]
+mcp-duckdb = ["mcp", "dep:duckdb", "dep:sqlparser", "dep:uuid"]
 
 [dependencies]
 duckdb = { version = "=1.4.4", features = ["bundled", "parquet", "json"], optional = true }
