@@ -55,7 +55,8 @@ jobs:
             strip: macos
             use_cross: false
           - target: x86_64-pc-windows-msvc
-            os: windows-latest
+            # Bundled DuckDB 1.4.4 uses checked iterators retained in VS 2022.
+            os: windows-2022
             archive_ext: zip
             bin: twinning.exe
             strip: none
