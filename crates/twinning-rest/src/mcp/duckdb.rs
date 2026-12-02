@@ -169,6 +169,15 @@ impl DataTools {
                 .iter_mut()
                 .find(|table| table.key().eq_ignore_ascii_case(&key))
                 .ok_or_else(|| format!("catalog metadata names unknown table {key}"))?;
+            let mut seen = std::collections::BTreeSet::new();
+            for column in metadata.columns.keys() {
+                if !seen.insert(column.to_ascii_lowercase()) {
+                    return Err(format!(
+                        "catalog metadata for {key} names column {column} twice, differing only by case"
+                    )
+                    .into());
+                }
+            }
             table.metadata = metadata;
         }
         Ok(Self(Arc::new(Mutex::new(State {
@@ -462,7 +471,14 @@ impl State {
                 "COLUMN_NAME": name, "DATA_TYPE": row.get::<_, String>(1)?,
                 "IS_NULLABLE": row.get::<_, String>(2)?, "ORDINAL_POSITION": row.get::<_, u64>(3)?
             });
-            if let Some(metadata) = table.metadata.columns.get(&name) {
+            // Catalog keys match column names without regard to ASCII case,
+            // as table keys do; `load` refuses keys that collide this way.
+            let metadata = table
+                .metadata
+                .columns
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(&name));
+            if let Some((_, metadata)) = metadata {
                 if let Some(description) = &metadata.description {
                     column["description"] = json!(description);
                 }

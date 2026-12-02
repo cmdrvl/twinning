@@ -825,7 +825,9 @@ including CTEs and joins. Use `validate: true` to check its plan and
 a three-part relation prefix. Decimal columns wider than 15 digits are returned
 as strings to preserve their precision. The optional `catalog` object is keyed by
 `schema.table` and accepts `description`, `query_contract`, and a `columns`
-object with descriptions and tags keyed by column name.
+object with descriptions and tags keyed by column name. Table and column keys
+match without regard to ASCII case; two column keys that differ only by case
+are refused at startup.
 
 `fetch_result` pages the retained prefix of a truncated query. The process
 retains up to four results, each capped at 10,000 rows or 4 MiB of row JSON.

@@ -263,6 +263,76 @@ fn rejects_unknown_binding_at_startup() {
     );
 }
 
+/// bd-27mj: catalog column metadata matches staged column names whatever
+/// the ASCII case on either side.
+#[test]
+fn column_metadata_matches_without_regard_to_case() {
+    let (dir, mut command) = fixture();
+    fs::write(
+        dir.path().join("staged/loans/deals.csv"),
+        "WHOLE_LOAN_KEY,region\n1,OH\n",
+    )
+    .unwrap();
+    let catalog = |columns: Value| {
+        json!({"handlers": {"describe": "describe_table"},
+               "catalog": {"loans.deals": {"columns": columns}}})
+        .to_string()
+    };
+    fs::write(
+        dir.path().join("bindings"),
+        catalog(json!({
+            "whole_loan_key": {"description": "Loan id", "tags": ["key"]},
+            "REGION": {"description": "State", "tags": ["geography"]}
+        })),
+    )
+    .unwrap();
+    let mut child = command
+        .arg("--stdio")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    writeln!(
+        stdin,
+        "{}",
+        request("describe", json!({"table": "loans.deals"}))
+    )
+    .unwrap();
+    let mut line = String::new();
+    assert!(stdout.read_line(&mut line).unwrap() > 0);
+    drop(stdin);
+    child.wait().unwrap();
+    let reply: Value = serde_json::from_str(&line).unwrap();
+    let columns = &reply["result"]["structuredContent"]["columns"];
+    assert_eq!(columns[0]["COLUMN_NAME"], "WHOLE_LOAN_KEY", "{reply}");
+    assert_eq!(columns[0]["description"], "Loan id");
+    assert_eq!(columns[0]["tags"], json!(["key"]));
+    assert_eq!(columns[1]["COLUMN_NAME"], "region");
+    assert_eq!(columns[1]["description"], "State");
+    assert_eq!(columns[1]["tags"], json!(["geography"]));
+
+    // Two keys that differ only by case are refused at startup.
+    let (dir, mut command) = fixture();
+    fs::write(
+        dir.path().join("bindings"),
+        catalog(json!({"region": {"tags": ["a"]}, "REGION": {"tags": ["b"]}})),
+    )
+    .unwrap();
+    let output = command
+        .args(["--stdio", "--json"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("E_MCP_DUCKDB") && text.contains("differing only by case"),
+        "{output:?}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn http_run_child_uses_the_same_data_and_report() {
