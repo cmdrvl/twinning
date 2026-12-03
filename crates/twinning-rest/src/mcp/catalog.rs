@@ -92,6 +92,12 @@ pub struct McpCatalog {
     pub(super) data: Option<super::duckdb::DataTools>,
 }
 
+impl McpCatalog {
+    pub(super) fn tool(&self, name: &str) -> Option<&McpTool> {
+        self.tools.iter().find(|tool| tool.name == name)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum McpCatalogSource {

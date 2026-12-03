@@ -172,7 +172,7 @@ impl DataTools {
             return Err("invalid DuckDB handler bindings or result limits".into());
         }
         for name in bindings.handlers.keys() {
-            if !catalog.tools.iter().any(|tool| tool.name == *name) {
+            if catalog.tool(name).is_none() {
                 return Err(format!("DuckDB handler binds undeclared tool {name}").into());
             }
         }

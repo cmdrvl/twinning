@@ -192,7 +192,7 @@ fn tools_call_response(
         );
     };
 
-    let Some(tool) = catalog.tools.iter().find(|tool| tool.name == name) else {
+    let Some(tool) = catalog.tool(name) else {
         return error_response(
             id,
             JSONRPC_INVALID_PARAMS,

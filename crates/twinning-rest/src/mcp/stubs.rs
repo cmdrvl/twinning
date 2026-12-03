@@ -95,9 +95,7 @@ impl StubDeclarations {
             values.extend(extension.response_stubs);
             for (name, mut policy) in extension.tools {
                 let tool = catalog
-                    .tools
-                    .iter()
-                    .find(|tool| tool.name == name)
+                    .tool(&name)
                     .ok_or_else(|| stub_refusal(&name, "policy names an undeclared tool"))?;
                 for field in policy.normalize.keys().chain(policy.capture.iter()) {
                     if tool.input_schema["properties"].get(field).is_none() {
@@ -211,7 +209,7 @@ fn parse_stub(raw: RawStub, catalog: &McpCatalog) -> Result<McpResponseStub, Str
     }
     let target = match (raw.tool, raw.resource) {
         (Some(name), None) => {
-            if !catalog.tools.iter().any(|tool| tool.name == name) {
+            if catalog.tool(&name).is_none() {
                 return Err(format!("the catalog declares no tool `{name}`"));
             }
             if raw.contents.is_some() {
@@ -308,11 +306,7 @@ fn equivalent(catalog: &McpCatalog, name: &str, left: &JsonValue, right: &JsonVa
     else {
         return false;
     };
-    let tool = catalog
-        .tools
-        .iter()
-        .find(|tool| tool.name == name)
-        .expect("validated tool");
+    let tool = catalog.tool(name).expect("validated tool");
     let (Some(left), Some(right)) = (left.as_object(), right.as_object()) else {
         return false;
     };

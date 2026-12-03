@@ -417,7 +417,7 @@ fn request_tool_call_outcome(
         .as_ref()
         .and_then(|params| params.get("name"))
         .and_then(JsonValue::as_str)?;
-    let tool = catalog.tools.iter().find(|tool| tool.name == name)?;
+    let tool = catalog.tool(name)?;
     match classify_tool_executability(tool) {
         ToolExecutability::Stubbable => Some(McpToolCallOutcome::Stubbable),
         ToolExecutability::UnsupportedShape => Some(McpToolCallOutcome::Unsupported),
