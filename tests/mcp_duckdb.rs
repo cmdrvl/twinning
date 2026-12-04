@@ -130,6 +130,24 @@ fn stdio_executes_analytical_sql_with_stubs_reports_and_refusals() {
         call("list", json!({"match":"BORROWER"}))["result"]["structuredContent"]["rows_total"],
         1
     );
+    // `match` is keywords: each word is scored on its own and any hit lists
+    // the table, so a phrase no table holds whole still finds the tables.
+    let words = call("list", json!({"match":"borrower payments"}));
+    let words = &words["result"]["structuredContent"];
+    assert_eq!(words["rows_total"], 2, "{words}");
+    assert_eq!(words["tables"][0]["table"], "payments", "{words}");
+    let ranked = call("list", json!({"match":"Deals, loans"}));
+    let ranked = &ranked["result"]["structuredContent"];
+    assert_eq!(ranked["rows_total"], 2, "{ranked}");
+    assert_eq!(ranked["tables"][0]["table"], "deals", "{ranked}");
+    assert_eq!(
+        call("list", json!({"match":"new issuance"}))["result"]["structuredContent"]["rows_total"],
+        0
+    );
+    assert_eq!(
+        call("list", json!({"match":"  "}))["result"]["structuredContent"]["rows_total"],
+        2
+    );
     assert_eq!(
         call("list", json!({"limit":6}))["result"]["structuredContent"]["error_kind"],
         "invalid_limit"

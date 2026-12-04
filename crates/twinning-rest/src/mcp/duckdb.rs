@@ -425,29 +425,60 @@ impl State {
             ));
         }
         let schema = args.get("schema").and_then(Value::as_str);
+        // `match` is keywords, as on the live data server: split on whitespace
+        // and commas, each word scored on its own (name equal 100, name prefix
+        // 60, in name 40, in schema 20, in description 10), scores summed. A
+        // table is listed when any word hits; a higher total lists first and
+        // catalog order is kept within a total. One exact phrase ("new
+        // issuance") returned nothing where live returns the tables.
         let needle = args
             .get("match")
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_lowercase();
+        let terms = needle
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .filter(|term| !term.is_empty())
+            .collect::<Vec<_>>();
         let mut matches = Vec::new();
         for table in &self.tables {
             if schema.is_some_and(|schema| !table.schema.eq_ignore_ascii_case(schema)) {
                 continue;
             }
-            let name_hit = table.name.to_lowercase().contains(&needle);
-            if name_hit
-                || table.schema.to_lowercase().contains(&needle)
-                || table
-                    .metadata
-                    .description
-                    .as_ref()
-                    .is_some_and(|text| text.to_lowercase().contains(&needle))
-            {
-                matches.push((!name_hit, table));
+            if terms.is_empty() {
+                matches.push((0u32, table));
+                continue;
+            }
+            let name = table.name.to_lowercase();
+            let table_schema = table.schema.to_lowercase();
+            let description = table
+                .metadata
+                .description
+                .as_ref()
+                .map(|text| text.to_lowercase());
+            let score = terms
+                .iter()
+                .map(|term| {
+                    if name == *term {
+                        100
+                    } else if name.starts_with(term) {
+                        60
+                    } else if name.contains(term) {
+                        40
+                    } else if table_schema.contains(term) {
+                        20
+                    } else if description.as_ref().is_some_and(|text| text.contains(term)) {
+                        10
+                    } else {
+                        0
+                    }
+                })
+                .sum::<u32>();
+            if score > 0 {
+                matches.push((score, table));
             }
         }
-        matches.sort_by_key(|(description_hit, _)| *description_hit);
+        matches.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
         let schemas = matches
             .iter()
             .map(|(_, table)| &table.schema)
