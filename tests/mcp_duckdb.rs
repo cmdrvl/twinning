@@ -257,7 +257,7 @@ fn stdio_executes_analytical_sql_with_stubs_reports_and_refusals() {
         report["session"]["response_stubs"],
         json!({"exact":1,"evidence":1})
     );
-    assert_eq!(report["session"]["tool_calls"]["duckdb"], 20);
+    assert_eq!(report["session"]["tool_calls"]["duckdb"], 24);
     assert_eq!(report["policy_signals"]["refusal_count"], 11);
 }
 
