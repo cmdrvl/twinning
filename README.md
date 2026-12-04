@@ -66,7 +66,7 @@ sudo, and do not change any MCP server entry other than "twins".
 If any step fails, stop and show me the exact command and its full output.
 ```
 
-Twinning is built by [CMD+RVL](https://cmdrvl.com/twinning/). If you work with filings or
+Twinning is built by [CMD+RVL](https://cmdrvl.com/tools/twinning/). If you work with filings or
 structured finance data and want a sourced answer, you can chat with Cairn, our
 research assistant, over text at [textcairn.com](https://textcairn.com).
 
@@ -1342,6 +1342,8 @@ For the full toolchain guide, see the [Agent Operator Guide](https://github.com/
 
 ---
 
-Built by [CMD+RVL](https://cmdrvl.com/twinning/). Support: cairn@cmdrvl.com or
+**Pairing with CMD+RVL tools & hosted MCPs:** Browse all 17 interactive local tool demos at [cmdrvl.com/tools/](https://cmdrvl.com/tools/) or read [Offline Twinning & Evals for Finance AI](https://cmdrvl.com/blog/offline-twinning-and-evals-for-finance-ai/). When agents move from local Postgres/Snowflake/MCP twins to live governed datasets, pair `twinning` with keyed [**Data MCP**](https://cmdrvl.com/tools/data/), [**EDGAR MCP**](https://cmdrvl.com/tools/edgar/), or free [**Receipts MCP**](https://cmdrvl.com/tools/receipts/) ([full MCP catalog](https://cmdrvl.com/mcp-servers/)).
+
+Built by [CMD+RVL](https://cmdrvl.com/tools/twinning/) ([workshops & engagements](https://cmdrvl.com/packages/)). Support: cairn@cmdrvl.com or
 [GitHub issues](https://github.com/cmdrvl/twinning/issues). Questions about filings or
 structured finance data? Chat with Cairn over text at [textcairn.com](https://textcairn.com).
