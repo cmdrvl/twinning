@@ -2407,7 +2407,7 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
 name = "twinning"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "arrow-array 58.3.0",
  "arrow-ipc",
@@ -2433,7 +2433,7 @@ dependencies = [
 
 [[package]]
 name = "twinning-kernel"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "chrono",
  "hmac",
@@ -2473,7 +2473,7 @@ dependencies = [
 
 [[package]]
 name = "twinning-postgres"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "serde_json",
  "signal-hook",
@@ -2484,7 +2484,7 @@ dependencies = [
 
 [[package]]
 name = "twinning-rest"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "axum",
  "base64",
@@ -2506,7 +2506,7 @@ dependencies = [
 
 [[package]]
 name = "twinning-snowflake"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "arrow-array 58.3.0",
  "arrow-buffer 58.3.0",

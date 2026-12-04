@@ -868,6 +868,13 @@ object with descriptions and tags keyed by column name. Table and column keys
 match without regard to ASCII case; two column keys that differ only by case
 are refused at startup.
 
+`list_tables` reads `match` as keywords, as the live data server does: the text
+is split on whitespace and commas and each word is scored on its own (table
+name equal, name prefix, in the name, in the schema, in the description, in
+that order of weight). A table with any hit is listed and higher totals come
+first, so `"new issuance"` finds a table named `..._new_issuance` and also
+tables holding only one of the words.
+
 Two optional data-handler settings control presentation. Set
 `"description_max_chars": 120` to return the first 120 Unicode scalar values
 of each table and column description. A zero budget returns an empty string.
