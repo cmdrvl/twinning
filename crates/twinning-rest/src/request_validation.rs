@@ -162,7 +162,12 @@ pub fn validate_json_request_body(
             let Some(schema) = route.request_body_form_schema.as_ref() else {
                 return Ok(RequestValidationOutcome::NonJsonContentType);
             };
-            validate_form_body(catalog, schema, &route.resource_name, body)?;
+            let resource = route
+                .effective_resource_name
+                .as_deref()
+                .filter(|name| !name.is_empty())
+                .unwrap_or(&route.resource_name);
+            validate_form_body(catalog, schema, resource, body)?;
             return Ok(RequestValidationOutcome::Valid {
                 schema: schema.reference.clone().unwrap_or_else(|| {
                     String::from("<inline requestBody application/x-www-form-urlencoded schema>")

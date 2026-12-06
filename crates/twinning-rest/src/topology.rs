@@ -6,10 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     policy::{RoutingConfig, RoutingPolicy, resolve_routing_config},
-    routes::{PathPattern, PathSegment},
-    spec::{
-        OperationObject, PathItem, RequestBodyObject, ResponseObject, RestCatalog, SchemaObject,
-    },
+    routes::{PathPattern, PathSegment, response_has_body, response_ref},
+    spec::{OperationObject, PathItem, RequestBodyObject, RestCatalog, SchemaObject},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -753,13 +751,13 @@ fn schema_first_candidate(catalog: &RestCatalog, path_item: &PathItem) -> Option
     let read_operations = read_operations(path_item);
     if !read_operations.is_empty() {
         for operation in read_operations {
-            collect_response_schema_candidates(operation, &mut candidates);
+            collect_response_schema_candidates(catalog, operation, &mut candidates);
         }
         return first_catalog_schema_candidate(catalog, candidates);
     }
 
     for operation in operations(path_item) {
-        collect_response_schema_candidates(operation, &mut candidates);
+        collect_response_schema_candidates(catalog, operation, &mut candidates);
     }
     if let Some(candidate) = first_catalog_schema_candidate(catalog, candidates) {
         return Some(candidate);
@@ -789,7 +787,24 @@ fn resource_has_fields(catalog: &RestCatalog, resource_name: &str) -> bool {
         .is_some_and(|resource| !resource.columns.is_empty())
 }
 
-fn collect_response_schema_candidates(operation: &OperationObject, candidates: &mut Vec<String>) {
+fn collect_response_schema_candidates(
+    catalog: &RestCatalog,
+    operation: &OperationObject,
+    candidates: &mut Vec<String>,
+) {
+    let resource = |response: &super::spec::ResponseObject| {
+        let reference = response
+            .reference
+            .clone()
+            .or_else(|| response_ref(catalog, response));
+        reference.as_deref().and_then(component_resource_name)
+    };
+    if let Some(response) = operation.responses.get("200")
+        && response_has_body(catalog, response)
+    {
+        candidates.extend(resource(response));
+        return;
+    }
     let mut responses = operation.responses.iter().collect::<Vec<_>>();
     responses.sort_by_key(|(status, _)| status.as_str());
 
@@ -797,7 +812,7 @@ fn collect_response_schema_candidates(operation: &OperationObject, candidates: &
         if !status.starts_with('2') {
             continue;
         }
-        if let Some(candidate) = response_schema_resource(response) {
+        if let Some(candidate) = resource(response) {
             candidates.push(candidate);
         }
     }
@@ -815,25 +830,6 @@ fn collect_request_schema_candidates(
     {
         candidates.push(candidate);
     }
-}
-
-fn response_schema_resource(response: &ResponseObject) -> Option<String> {
-    if let Some(reference) = &response.reference {
-        return component_resource_name(reference);
-    }
-
-    response
-        .content
-        .get("application/json")
-        .and_then(|media| media.schema.as_ref())
-        .and_then(schema_resource_name)
-        .or_else(|| {
-            let mut content = response.content.iter().collect::<Vec<_>>();
-            content.sort_by_key(|(media_type, _)| media_type.as_str());
-            content
-                .into_iter()
-                .find_map(|(_, media)| media.schema.as_ref().and_then(schema_resource_name))
-        })
 }
 
 fn request_schema_resource(

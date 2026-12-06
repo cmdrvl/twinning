@@ -1,7 +1,7 @@
 //! Declared responses the MCP twin replays for `tools/call` and `resources/read`.
 
-use serde::{Deserialize, Serialize};
-use serde_json::{Value as JsonValue, json};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Map, Value as JsonValue, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::refusal::{RefusalEnvelope, RefusalResult};
@@ -169,8 +169,17 @@ struct RawStub {
     #[serde(rename = "isError", alias = "is_error")]
     is_error: Option<bool>,
     contents: Option<Vec<JsonValue>>,
+    #[serde(default, rename = "_meta", deserialize_with = "deserialize_meta")]
+    meta: Option<Map<String, JsonValue>>,
     #[serde(default)]
     outcomes: Vec<StubOutcome>,
+}
+
+fn deserialize_meta<'de, D>(deserializer: D) -> Result<Option<Map<String, JsonValue>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Map::deserialize(deserializer).map(Some)
 }
 
 /// Parses `declared` and adds it to the catalog's stubs. A stub that could never be served as
@@ -207,7 +216,7 @@ fn parse_stub(raw: RawStub, catalog: &McpCatalog) -> Result<McpResponseStub, Str
     if raw.id.trim().is_empty() {
         return Err("id must not be empty".to_owned());
     }
-    let target = match (raw.tool, raw.resource) {
+    let mut target = match (raw.tool, raw.resource) {
         (Some(name), None) => {
             if catalog.tool(&name).is_none() {
                 return Err(format!("the catalog declares no tool `{name}`"));
@@ -255,7 +264,7 @@ fn parse_stub(raw: RawStub, catalog: &McpCatalog) -> Result<McpResponseStub, Str
                 || raw.structured_content.is_some()
                 || raw.is_error.is_some()
             {
-                return Err("a resource stub takes only `contents`".to_owned());
+                return Err("a resource stub takes only `contents` and optional `_meta`".to_owned());
             }
             let contents = raw.contents.ok_or("a resource stub needs `contents`")?;
             if contents.iter().any(|item| {
@@ -276,6 +285,12 @@ fn parse_stub(raw: RawStub, catalog: &McpCatalog) -> Result<McpResponseStub, Str
         }
         _ => return Err("a stub names exactly one of `tool` or `resource`".to_owned()),
     };
+    if let Some(meta) = raw.meta {
+        let result = match &mut target {
+            McpStubTarget::Tool { result, .. } | McpStubTarget::Resource { result, .. } => result,
+        };
+        result["_meta"] = JsonValue::Object(meta);
+    }
     Ok(McpResponseStub {
         id: raw.id,
         target,

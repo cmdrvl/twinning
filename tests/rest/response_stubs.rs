@@ -147,8 +147,14 @@ fn form_stub_spec() -> (tempfile::TempDir, PathBuf) {
         r##"
 openapi: 3.0.3
 info: { title: Form stubs, version: "1.0" }
+components:
+  schemas:
+    payment_intent:
+      type: object
+      properties:
+        id: { type: string }
 paths:
-  /payment_intents:
+  /v1/payment_intents:
     post:
       requestBody:
         required: true
@@ -189,12 +195,13 @@ paths:
           description: Created.
           content:
             application/json:
-              schema: { type: object }
+              schema:
+                $ref: "#/components/schemas/payment_intent"
 x-twinning:
   response-stubs:
     - id: intent_stub
       method: POST
-      path: /payment_intents
+      path: /v1/payment_intents
       status: 200
       body:
         stubbed: true
@@ -212,7 +219,7 @@ fn a_form_body_is_validated_before_a_response_stub_answers() {
         request(
             server.addr(),
             "POST",
-            "/payment_intents",
+            "/v1/payment_intents",
             &[("Content-Type", "application/x-www-form-urlencoded")],
             body,
         )
@@ -280,7 +287,11 @@ fn a_form_body_is_validated_before_a_response_stub_answers() {
     ] {
         let response = post(body);
         let said: Value = serde_json::from_str(&response.body).unwrap_or(Value::Null);
-        if response.status != status || said["code"] != code || said["field"] != field {
+        if response.status != status
+            || said["code"] != code
+            || said["field"] != field
+            || (code == "unknown_field" && said["resource"] != "payment_intents")
+        {
             wrong.push(format!("{body}: {} {}", response.status, response.body));
         }
     }

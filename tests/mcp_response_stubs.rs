@@ -39,14 +39,15 @@ fn manifest() -> Value {
         "response_stubs": [
             { "id": "lookup-a", "tool": "lookup", "arguments_equals": { "id": "a", "limit": 2 },
               "content": [{ "type": "text", "text": "exact" }],
-              "structuredContent": { "rows": [1, 2] } },
+              "structuredContent": { "rows": [1, 2] },
+              "_meta": { "provenance": { "sources": ["fixture-a"], "verified": true } } },
             { "id": "lookup-default", "tool": "lookup",
               "content": [{ "type": "text", "text": "default" }] },
             { "id": "order-fails", "tool": "create_order",
               "content": [{ "type": "text", "text": "declined" }], "isError": true },
             { "id": "deal-1", "resource": "file:///deals/1",
               "contents": [{ "uri": "file:///deals/1", "mimeType": "application/json",
-                  "text": "{\"deal\":1}" }] },
+                  "text": "{\"deal\":1}" }], "_meta": { "receipt": "fixture-1" } },
             { "id": "loan-7", "resource": "file:///loans/7",
               "contents": [{ "uri": "file:///loans/7", "text": "seven" }] }
         ]
@@ -71,7 +72,8 @@ fn conversation() -> Vec<(Value, Result<Value, &'static str>)> {
             call(1, "lookup", json!({ "limit": 2, "id": "a" })),
             Ok(
                 json!({ "content": text("exact"), "structuredContent": { "rows": [1, 2] },
-                "isError": false }),
+                "isError": false,
+                "_meta": { "provenance": { "sources": ["fixture-a"], "verified": true } } }),
             ),
         ),
         (
@@ -97,7 +99,8 @@ fn conversation() -> Vec<(Value, Result<Value, &'static str>)> {
         ),
         (
             read(7, "file:///deals/1"),
-            Ok(json!({ "contents": [{ "uri": "file:///deals/1",
+            Ok(json!({ "_meta": { "receipt": "fixture-1" },
+                "contents": [{ "uri": "file:///deals/1",
                 "mimeType": "application/json", "text": "{\"deal\":1}" }] })),
         ),
         (
@@ -180,6 +183,27 @@ fn requests() -> Vec<Value> {
         .into_iter()
         .map(|(request, _)| request)
         .collect()
+}
+
+#[test]
+fn non_object_metadata_refuses_at_startup() {
+    for index in [0, 3] {
+        for invalid in [Value::Null, json!([]), json!("receipt")] {
+            let mut input = manifest();
+            input["response_stubs"][index]["_meta"] = invalid;
+            let (_dir, path) = scratch(&input);
+            let mut command = mcp(&path);
+            command.arg("--json");
+            let (output, _) = stdio(command, &[]);
+            assert_eq!(output.status.code(), Some(2), "{output:?}");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stdout.contains("E_MCP_RESPONSE_STUB") || stderr.contains("E_MCP_RESPONSE_STUB"),
+                "{stdout}{stderr}"
+            );
+        }
+    }
 }
 
 #[test]

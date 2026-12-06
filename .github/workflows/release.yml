@@ -86,10 +86,25 @@ jobs:
         shell: bash
         run: |
           version=$(python3 - <<'PY'
+          import json
           import tomllib
           from pathlib import Path
-          data = tomllib.loads(Path('Cargo.toml').read_text())
-          print(f"v{data['package']['version']}")
+
+          version = tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]
+          mcp_manifests = ("crates/twinning-mcp/Cargo.toml", "crates/twinning-mcp-core/Cargo.toml")
+          versions = {
+              name: tomllib.loads(Path(name).read_text())["package"]["version"]
+              for name in mcp_manifests
+          }
+          for name in ("operator.json", "npm/package.json", "registry/server.json"):
+              versions[name] = json.loads(Path(name).read_text())["version"]
+          registry = json.loads(Path("registry/server.json").read_text())
+          for package in registry["packages"]:
+              versions[f"registry/server.json package {package['identifier']}"] = package["version"]
+          mismatches = [f"{name}: {actual}" for name, actual in versions.items() if actual != version]
+          if mismatches:
+              raise SystemExit(f"Versions must match Twinning {version}: {', '.join(mismatches)}")
+          print(f"v{version}")
           PY
           )
           echo "version=$version" >> "$GITHUB_OUTPUT"

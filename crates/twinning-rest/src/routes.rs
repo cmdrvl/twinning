@@ -2120,6 +2120,11 @@ fn pagination_style(params: &[String]) -> Option<PaginationStyle> {
 }
 
 fn response_schema_ref(catalog: &RestCatalog, operation: &OperationObject) -> Option<String> {
+    if let Some(response) = operation.responses.get("200")
+        && response_has_body(catalog, response)
+    {
+        return response_ref(catalog, response);
+    }
     for status in ["200", "201", "202", "204"] {
         if let Some(reference) = operation
             .responses
@@ -2167,15 +2172,23 @@ fn success_response_for(
     })
 }
 
-fn response_has_body(catalog: &RestCatalog, response: &super::spec::ResponseObject) -> bool {
+pub(super) fn response_has_body(
+    catalog: &RestCatalog,
+    response: &super::spec::ResponseObject,
+) -> bool {
     let resolved = resolve_response_object(catalog, response);
-    response_ref(catalog, response).is_some() || !resolved.content.is_empty()
+    resolved.reference.is_some() || !resolved.content.is_empty()
 }
 
 fn response_body_shape(
     catalog: &RestCatalog,
     operation: &OperationObject,
 ) -> Option<ResponseBodyShape> {
+    if let Some(response) = operation.responses.get("200")
+        && response_has_body(catalog, response)
+    {
+        return response_body_shape_for_response(catalog, response);
+    }
     for status in ["200", "201", "202", "204"] {
         if let Some(response) = operation.responses.get(status)
             && let Some(shape) = response_body_shape_for_response(catalog, response)
@@ -2561,6 +2574,11 @@ fn response_schema_for_operation<'a>(
     catalog: &'a RestCatalog,
     operation: &'a OperationObject,
 ) -> Option<&'a SchemaObject> {
+    if let Some(response) = operation.responses.get("200")
+        && response_has_body(catalog, response)
+    {
+        return response_schema(catalog, response);
+    }
     for status in ["200", "201", "202", "204"] {
         if let Some(response) = operation.responses.get(status)
             && let Some(schema) = response_schema(catalog, response)
@@ -2891,6 +2909,7 @@ fn is_response_wrapper_metadata_field(field: &str) -> bool {
             | "meta"
             | "metadata"
             | "pagination"
+            | "paging"
             | "links"
             | "link"
             | "offset"
@@ -2914,6 +2933,7 @@ fn is_strong_response_wrapper_metadata_field(field: &str) -> bool {
             | "statuscode"
             | "message"
             | "pagination"
+            | "paging"
             | "offset"
             | "order"
             | "limit"
@@ -3025,7 +3045,10 @@ fn request_body_content_types(request_body: &RequestBodyObject) -> Vec<String> {
     content_types
 }
 
-fn response_ref(catalog: &RestCatalog, response: &super::spec::ResponseObject) -> Option<String> {
+pub(super) fn response_ref(
+    catalog: &RestCatalog,
+    response: &super::spec::ResponseObject,
+) -> Option<String> {
     let response = resolve_response_object(catalog, response);
 
     if let Some(reference) = &response.reference {
@@ -3033,14 +3056,33 @@ fn response_ref(catalog: &RestCatalog, response: &super::spec::ResponseObject) -
     }
 
     content_json_schema(&response.content)
-        .and_then(schema_ref)
+        .and_then(|schema| response_payload_ref(catalog, schema))
         .or_else(|| {
             let mut content = response.content.iter().collect::<Vec<_>>();
             content.sort_by_key(|(media_type, _)| media_type.as_str());
-            content
-                .into_iter()
-                .find_map(|(_, media)| media.schema.as_ref().and_then(schema_ref))
+            content.into_iter().find_map(|(_, media)| {
+                media
+                    .schema
+                    .as_ref()
+                    .and_then(|schema| response_payload_ref(catalog, schema))
+            })
         })
+}
+
+fn response_payload_ref(catalog: &RestCatalog, schema: &SchemaObject) -> Option<String> {
+    if let Some(reference) = schema_ref(schema) {
+        return Some(reference);
+    }
+    if schema_declares_array_wrapper(catalog, schema) {
+        let mut arrays = schema.properties.values().filter(|property| {
+            schema_body_shape(catalog, property) == Some(ResponseBodyShape::Array)
+        });
+        let payload = arrays.next()?;
+        if arrays.next().is_none() {
+            return schema_ref(payload);
+        }
+    }
+    None
 }
 
 fn content_json_schema(content: &HashMap<String, MediaTypeObject>) -> Option<&SchemaObject> {
@@ -5678,6 +5720,82 @@ paths:
         assert_eq!(entry.response_resource_name.as_deref(), Some("pets"));
         assert_eq!(entry.matched_policy, Some(RoutingPolicy::SchemaFirst));
         assert_eq!(entry.effective_resource_name.as_deref(), Some("pets"));
+    }
+
+    #[test]
+    fn inline_paging_binds_the_200_items_and_ignores_the_201_error_schema() {
+        let registry = registry(
+            r##"
+openapi: 3.0.3
+components:
+  schemas:
+    fact_detail:
+      type: object
+      properties:
+        id: { type: integer }
+        value: { type: number }
+    Paging:
+      type: object
+      properties:
+        page: { type: integer }
+    ErrorMessage:
+      type: object
+      properties:
+        message: { type: string }
+paths:
+  /api/v1/fact/search:
+    get:
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  paging: { $ref: "#/components/schemas/Paging" }
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/fact_detail" }
+        "201":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorMessage" }
+  /api/v1/status:
+    get:
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { type: object, properties: { ready: { type: boolean } } }
+        "201":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorMessage" }
+"##,
+        );
+        let search = route(&registry, Method::Get, "/api/v1/fact/search");
+        assert_eq!(
+            search.response_schema_ref.as_deref(),
+            Some("#/components/schemas/fact_detail")
+        );
+        assert_eq!(
+            search.effective_resource_name.as_deref(),
+            Some("fact_details")
+        );
+        assert_eq!(search.kind, RouteKind::ReadMany);
+        assert_eq!(
+            search
+                .response_wrapper
+                .as_ref()
+                .map(|wrapper| wrapper.array_field.as_str()),
+            Some("data")
+        );
+        let status = route(&registry, Method::Get, "/api/v1/status");
+        assert!(status.response_schema_ref.is_none());
+        assert_ne!(
+            status.effective_resource_name.as_deref(),
+            Some("errormessages")
+        );
     }
 
     #[test]

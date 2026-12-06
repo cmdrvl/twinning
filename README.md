@@ -777,6 +777,8 @@ the same key as `--stubs <FILE>`:
   answers every other valid call.
 - A resource stub matches its URI exactly. The URI must be a listed resource, or
   continue the literal start of a listed `uriTemplate`.
+- Tool and resource stubs accept an optional `_meta` object and return it at
+  `result._meta` over both HTTP and stdio.
 - A call no stub matches behaves as it would without stubs.
 - The stubbed result is returned as written. It is not checked against the
   tool's `outputSchema`.
@@ -1251,8 +1253,6 @@ Tagged releases publish `twinning` to `cmdrvl/tap`:
 ```bash
 brew install cmdrvl/tap/twinning
 ```
-
-Until the first tagged release is cut, use the source build below.
 
 ### From source (current)
 
