@@ -810,10 +810,16 @@ impl State {
             .len()
             .saturating_sub(offset.saturating_add(rows.len()));
         let complete = result.fully_cached && remaining == 0;
+        // The live data server states where the next page starts: a page can hold fewer rows
+        // than `limit` (the byte budget), and an empty page never repeats its own offset.
+        let next_offset = (!rows.is_empty() && remaining > 0).then(|| offset + rows.len());
+        let total_rows = result.fully_cached.then_some(result.rows.len());
         let mut payload = json!({
             "ok": true, "query": result.query, "columns": columns, "rows": rows,
-            "row_count": rows.len(), "rows_total": result.fully_cached.then_some(result.rows.len()),
-            "complete": complete, "page": {"offset": offset, "limit": limit, "remaining": remaining}
+            "row_count": rows.len(), "rows_total": total_rows,
+            "complete": complete,
+            "page": {"offset": offset, "limit": limit, "total_rows": total_rows,
+                     "remaining": remaining, "next_offset": next_offset}
         });
         if !complete {
             payload["truncation"] = json!(if result.fully_cached {
