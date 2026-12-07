@@ -14,7 +14,8 @@ use super::{
     },
     spec::{
         MediaTypeObject, OperationObject, PathItem, RequestBodyObject, ResourceColumn,
-        ResourceSchema, RestCatalog, SchemaObject, SecurityRequirement, resolve_response_object,
+        ResourceSchema, RestCatalog, SchemaObject, SecurityRequirement, component_resource_name,
+        resolve_response_object,
     },
     topology::{Confidence, EvidenceSource, ResourceRelationship, ResourceTopology, TopologyEntry},
 };
@@ -246,6 +247,10 @@ pub struct QueryParamSpec {
     pub name: String,
     pub required: bool,
     pub schema: Option<SchemaObject>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deep_object: bool,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub operators: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -650,7 +655,7 @@ fn route_entry(
     let request_schema_ref = request_body_schema.as_ref().and_then(schema_ref);
     let request_resource_name = request_schema_ref
         .as_deref()
-        .and_then(component_resource_name);
+        .and_then(|reference| component_resource_name(context.catalog, reference));
     let response_schema_ref = response_schema_ref(context.catalog, operation);
     let success_response = success_response(context.catalog, operation);
     let response_body_shape = response_body_shape(context.catalog, operation);
@@ -658,7 +663,7 @@ fn route_entry(
         inline_response_target(context.catalog, operation, &resource_name, pattern);
     let response_resource_name = response_schema_ref
         .as_deref()
-        .and_then(component_resource_name);
+        .and_then(|reference| component_resource_name(context.catalog, reference));
 
     let draft = RouteEntry {
         kind: route_refusal(path),
@@ -2018,50 +2023,65 @@ fn path_param_specs(
         .collect()
 }
 
-fn query_param_specs(
+pub(super) fn query_param_specs(
     catalog: &RestCatalog,
     path_item: &PathItem,
     operation: &OperationObject,
 ) -> Vec<QueryParamSpec> {
-    let mut seen = BTreeSet::new();
+    let mut positions = BTreeMap::new();
     let mut params = Vec::new();
-
     for scheme in &catalog.security_schemes {
         if scheme.location.as_deref() == Some("query")
             && let Some(name) = &scheme.parameter_name
-            && seen.insert(name.clone())
+            && !positions.contains_key(name)
         {
+            positions.insert(name.clone(), params.len());
             params.push(QueryParamSpec {
                 name: name.clone(),
                 required: false,
                 schema: None,
+                deep_object: false,
+                operators: BTreeSet::new(),
             });
         }
     }
-
-    params.extend(
-        path_item
-            .parameters
-            .iter()
-            .chain(operation.parameters.iter())
-            .filter_map(|parameter| resolve_parameter_object(catalog, parameter))
-            .filter(|parameter| parameter.location.as_deref() == Some("query"))
-            .filter_map(|parameter| {
-                let name = parameter.name.as_ref()?;
-                seen.insert(name.clone()).then(|| QueryParamSpec {
-                    name: name.clone(),
-                    required: parameter.required.unwrap_or(false),
-                    schema: parameter
-                        .schema
-                        .as_ref()
-                        .map(|schema| resolve_param_schema(catalog, schema)),
-                })
-            }),
-    );
+    for parameter in path_item
+        .parameters
+        .iter()
+        .chain(&operation.parameters)
+        .filter_map(|parameter| resolve_parameter_object(catalog, parameter))
+        .filter(|parameter| parameter.location.as_deref() == Some("query"))
+    {
+        let Some(name) = &parameter.name else {
+            continue;
+        };
+        let spec = QueryParamSpec {
+            name: name.clone(),
+            required: parameter.required.unwrap_or(false),
+            schema: parameter
+                .schema
+                .as_ref()
+                .map(|schema| resolve_param_schema(catalog, schema)),
+            deep_object: parameter.style.as_deref() == Some("deepObject"),
+            operators: operation
+                .x_twinning
+                .as_ref()
+                .and_then(|extension| extension.query_operators.get(name))
+                .cloned()
+                .unwrap_or_default(),
+        };
+        // An operation can override a path-level declaration with the same name.
+        let position = *positions.entry(name.clone()).or_insert(params.len());
+        if position == params.len() {
+            params.push(spec);
+        } else {
+            params[position] = spec;
+        }
+    }
     params
 }
 
-fn resolve_param_schema(catalog: &RestCatalog, schema: &SchemaObject) -> SchemaObject {
+pub(super) fn resolve_param_schema(catalog: &RestCatalog, schema: &SchemaObject) -> SchemaObject {
     let mut resolved = schema.clone();
     let mut seen = BTreeSet::new();
 
@@ -2235,7 +2255,7 @@ fn schema_body_shape(catalog: &RestCatalog, schema: &SchemaObject) -> Option<Res
     if let Some(resource_name) = schema
         .reference
         .as_deref()
-        .and_then(component_resource_name)
+        .and_then(|reference| component_resource_name(catalog, reference))
     {
         let resource = catalog.resources.get(&resource_name)?;
         return if resource.meta.item_resource.is_some() {
@@ -2304,7 +2324,7 @@ fn response_fields(
     response_schema_ref: Option<&str>,
 ) -> Vec<String> {
     let response_resource = response_schema_ref
-        .and_then(component_resource_name)
+        .and_then(|reference| component_resource_name(catalog, reference))
         .unwrap_or_else(|| resource_name.to_owned());
 
     catalog
@@ -2365,7 +2385,8 @@ fn component_response_wrapper(
     path_resource_name: &str,
     pattern: &PathPattern,
 ) -> Option<ResponseWrapper> {
-    let response_resource = response_schema_ref.and_then(component_resource_name)?;
+    let response_resource =
+        response_schema_ref.and_then(|reference| component_resource_name(catalog, reference))?;
     let resource = catalog.resources.get(&response_resource)?;
     if resource.meta.item_resource.is_some() {
         return None;
@@ -2703,7 +2724,7 @@ fn schema_response_target_resource(
     let resource_name = schema
         .reference
         .as_deref()
-        .and_then(component_resource_name)?;
+        .and_then(|reference| component_resource_name(catalog, reference))?;
     let resource = catalog.resources.get(&resource_name)?;
     if let Some(item_resource) = &resource.meta.item_resource {
         return catalog
@@ -2722,7 +2743,7 @@ fn schema_array_item_target_resource(
     if let Some(resource_name) = schema
         .reference
         .as_deref()
-        .and_then(component_resource_name)
+        .and_then(|reference| component_resource_name(catalog, reference))
     {
         let resource = catalog.resources.get(&resource_name)?;
         if let Some(item_resource) = &resource.meta.item_resource {
@@ -2982,11 +3003,6 @@ fn trim_plural_suffix(value: &str) -> &str {
 
 fn is_rest_returning_type(normalized_type: &str) -> bool {
     !matches!(normalized_type, "bytes")
-}
-
-fn component_resource_name(reference: &str) -> Option<String> {
-    component_schema_name(reference)
-        .map(|schema_name| format!("{}s", schema_name.to_ascii_lowercase()))
 }
 
 fn component_schema_name(reference: &str) -> Option<&str> {
@@ -5729,11 +5745,16 @@ paths:
 openapi: 3.0.3
 components:
   schemas:
-    fact_detail:
+    fact_details:
       type: object
+      x-twinning-resource-name: fact_details
       properties:
         id: { type: integer }
         value: { type: number }
+    unrelated_details:
+      type: object
+      properties:
+        id: { type: integer }
     Paging:
       type: object
       properties:
@@ -5755,7 +5776,7 @@ paths:
                   paging: { $ref: "#/components/schemas/Paging" }
                   data:
                     type: array
-                    items: { $ref: "#/components/schemas/fact_detail" }
+                    items: { $ref: "#/components/schemas/fact_details" }
         "201":
           content:
             application/json:
@@ -5771,12 +5792,21 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorMessage" }
+  /api/v1/unrelated:
+    get:
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/unrelated_details" }
 "##,
         );
         let search = route(&registry, Method::Get, "/api/v1/fact/search");
         assert_eq!(
             search.response_schema_ref.as_deref(),
-            Some("#/components/schemas/fact_detail")
+            Some("#/components/schemas/fact_details")
         );
         assert_eq!(
             search.effective_resource_name.as_deref(),
@@ -5795,6 +5825,11 @@ paths:
         assert_ne!(
             status.effective_resource_name.as_deref(),
             Some("errormessages")
+        );
+        let unrelated = route(&registry, Method::Get, "/api/v1/unrelated");
+        assert_eq!(
+            unrelated.effective_resource_name.as_deref(),
+            Some("unrelated_detailss")
         );
     }
 

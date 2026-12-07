@@ -12,7 +12,7 @@ use crate::ir::{
 };
 
 use super::{
-    routes::{Method, PathParamSpec, QueryParamSpec, RouteEntry, RouteKind},
+    routes::{Method, PathParamSpec, RouteEntry, RouteKind, resolve_param_schema},
     spec::{ResourceColumn, ResourceSchema, RestCatalog, SchemaObject},
 };
 
@@ -99,7 +99,14 @@ pub fn normalize_request(
     let resource = resource_schema(catalog, effective_resource_name)?;
     let request_resource = request_resource_schema(catalog, route, resource)?;
     ensure_declared_path_params(route, request.path_params)?;
-    ensure_declared_query_params(route, request.uri)?;
+    let query = parse_query(request.uri.query().unwrap_or_default());
+    if let Some(param) = validate_query_params(catalog, route, &query)? {
+        return Err(RestRefusal::UnsupportedShape {
+            detail: format!(
+                "structured query parameter `{param}` requires a matching response stub"
+            ),
+        });
+    }
 
     match &route.kind {
         RouteKind::Create => normalize_insert(resource, request_resource, route, request),
@@ -526,7 +533,13 @@ fn request_body_content_type(headers: &HeaderMap) -> Result<RequestBodyContentTy
     }
 }
 
-fn ensure_declared_query_params(route: &RouteEntry, uri: &Uri) -> Result<(), RestRefusal> {
+/// Validate decoded query pairs and identify a structured filter that needs
+/// replay. The generic engine applies only flat equality predicates.
+pub(super) fn validate_query_params(
+    catalog: &RestCatalog,
+    route: &RouteEntry,
+    query: &[(String, String)],
+) -> Result<Option<String>, RestRefusal> {
     let declared = route
         .declared_query_params
         .iter()
@@ -538,19 +551,59 @@ fn ensure_declared_query_params(route: &RouteEntry, uri: &Uri) -> Result<(), Res
         .map(|spec| (spec.name.as_str(), spec))
         .collect::<BTreeMap<_, _>>();
     let mut seen = BTreeSet::new();
+    let mut structured = None;
 
-    for (param, value) in parse_query(uri.query().unwrap_or_default()) {
-        if !declared.contains(param.as_str()) {
-            return Err(RestRefusal::UndeclaredQueryParam { param });
+    for (param, value) in query {
+        if let Some(spec) = query_specs.get(param.as_str())
+            && spec.deep_object
+        {
+            return Err(RestRefusal::UndeclaredQueryParam {
+                param: param.clone(),
+            });
         }
-        seen.insert(param.clone());
+        if let Some((base, suffix)) = param.split_once('[')
+            && let Some(spec) = query_specs.get(base)
+            && (spec.deep_object || !spec.operators.is_empty())
+        {
+            let key = suffix
+                .strip_suffix(']')
+                .filter(|key| !key.is_empty() && !key.contains(['[', ']']))
+                .ok_or_else(|| RestRefusal::UndeclaredQueryParam {
+                    param: param.clone(),
+                })?;
+            if spec.deep_object {
+                let property = spec
+                    .schema
+                    .as_ref()
+                    .filter(|schema| schema_type_string(schema).as_deref() == Some("object"))
+                    .and_then(|schema| schema.properties.get(key))
+                    .ok_or_else(|| RestRefusal::UndeclaredQueryParam {
+                        param: param.clone(),
+                    })?;
+                let property = resolve_param_schema(catalog, property);
+                validate_declared_param_value(param, Some(&property), value)?;
+            } else if !spec.operators.contains(key) {
+                return Err(RestRefusal::UndeclaredQueryParam {
+                    param: param.clone(),
+                });
+            }
+            seen.insert(base);
+            structured.get_or_insert_with(|| param.clone());
+            continue;
+        }
+        if !declared.contains(param.as_str()) {
+            return Err(RestRefusal::UndeclaredQueryParam {
+                param: param.clone(),
+            });
+        }
+        seen.insert(param.as_str());
         if let Some(spec) = query_specs.get(param.as_str()) {
-            validate_query_param_value(spec, &value)?;
+            validate_declared_param_value(param, spec.schema.as_ref(), value)?;
         }
     }
 
     for spec in &route.query_params {
-        if spec.required && !seen.contains(&spec.name) {
+        if spec.required && !seen.contains(spec.name.as_str()) {
             return Err(RestRefusal::MissingRequiredField {
                 field: spec.name.clone(),
                 resource: String::from("query"),
@@ -558,7 +611,7 @@ fn ensure_declared_query_params(route: &RouteEntry, uri: &Uri) -> Result<(), Res
         }
     }
 
-    Ok(())
+    Ok(structured)
 }
 
 fn ensure_declared_path_params(
@@ -579,10 +632,6 @@ fn ensure_declared_path_params(
     }
 
     Ok(())
-}
-
-fn validate_query_param_value(spec: &QueryParamSpec, raw: &str) -> Result<(), RestRefusal> {
-    validate_declared_param_value(&spec.name, spec.schema.as_ref(), raw)
 }
 
 fn validate_path_param_value(spec: &PathParamSpec, raw: &str) -> Result<(), RestRefusal> {
@@ -2168,7 +2217,7 @@ mod tests {
     use crate::ir::{MutationKind, PredicateExpr, PredicateOperator, ReadShape, ScalarValue};
 
     use super::super::{
-        routes::{Method, PathPattern, RouteEntry, RouteKind},
+        routes::{Method, PathPattern, QueryParamSpec, RouteEntry, RouteKind},
         spec::{SchemaObject, parse_rest_catalog_bytes},
     };
     use super::*;
@@ -3859,6 +3908,8 @@ properties:
         read_route.query_params.push(QueryParamSpec {
             name: String::from("page"),
             required: false,
+            deep_object: false,
+            operators: BTreeSet::new(),
             schema: Some(SchemaObject {
                 schema_type: Some(JsonValue::String(String::from("integer"))),
                 ..SchemaObject::default()
@@ -3897,6 +3948,8 @@ properties:
         read_route.query_params.push(QueryParamSpec {
             name: String::from("from"),
             required: true,
+            deep_object: false,
+            operators: BTreeSet::new(),
             schema: Some(SchemaObject {
                 schema_type: Some(JsonValue::String(String::from("string"))),
                 ..SchemaObject::default()
@@ -3936,6 +3989,8 @@ properties:
         read_route.query_params.push(QueryParamSpec {
             name: String::from("currency"),
             required: false,
+            deep_object: false,
+            operators: BTreeSet::new(),
             schema: Some(SchemaObject {
                 schema_type: Some(JsonValue::String(String::from("string"))),
                 enum_values: vec![

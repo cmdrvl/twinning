@@ -18,7 +18,7 @@ use crate::{
 
 use super::{
     slice::slice_spec,
-    xext::{XTwinningExt, parse_x_twinning},
+    xext::{XTwinningExt, parse_x_twinning, x_twinning_refusal},
 };
 
 const MAX_RAW_SPEC_BYTES: usize = 20 * 1024 * 1024;
@@ -171,6 +171,18 @@ pub struct OperationObject {
     pub request_body: Option<RequestBodyObject>,
     #[serde(default, deserialize_with = "deserialize_response_map")]
     pub responses: HashMap<String, ResponseObject>,
+    #[serde(
+        default,
+        rename = "x-twinning",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub x_twinning: Option<OperationXTwinning>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperationXTwinning {
+    #[serde(default, rename = "query-operators")]
+    pub query_operators: BTreeMap<String, BTreeSet<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
@@ -211,6 +223,8 @@ pub struct ParameterObject {
     pub location: Option<String>,
     pub required: Option<bool>,
     pub schema: Option<SchemaObject>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -286,6 +300,12 @@ pub struct SchemaObject {
     pub additional_properties: Option<JsonValue>,
     pub example: Option<JsonValue>,
     pub items: Option<Box<SchemaObject>>,
+    #[serde(
+        default,
+        rename = "x-twinning-resource-name",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub resource_name_override: Option<String>,
 }
 
 pub fn load_rest_catalog(path: &Path) -> RefusalResult<RestCatalog> {
@@ -510,7 +530,7 @@ pub fn build_rest_catalog(
     mut document: OpenApiDoc,
     spec_hash: String,
 ) -> RefusalResult<RestCatalog> {
-    let mut resources = HashMap::new();
+    let mut resources = HashMap::<String, ResourceSchema>::new();
     let mut tables_by_name = BTreeMap::new();
     let mut warnings = Vec::new();
     let x_twinning = parse_x_twinning(&document)?;
@@ -527,6 +547,20 @@ pub fn build_rest_catalog(
     for (schema_name, schema) in schemas {
         let resource_schema =
             build_resource_schema(schema_name, schema, &document.components.schemas)?;
+        if let Some(existing) = resources.get(&resource_schema.resource_name)
+            && (schema.resource_name_override.is_some()
+                || component_schemas[&existing.schema_name]
+                    .resource_name_override
+                    .is_some())
+        {
+            return Err(Box::new(x_twinning_refusal(
+                "duplicate_resource_name",
+                format!(
+                    "schemas `{schema_name}` and `{}` resolve to resource `{}`",
+                    existing.schema_name, resource_schema.resource_name
+                ),
+            )));
+        }
         warnings.extend(resource_schema.warnings.clone());
         resources.insert(resource_schema.resource_name.clone(), resource_schema);
     }
@@ -546,7 +580,7 @@ pub fn build_rest_catalog(
 
     let security_schemes = security_schemes(document.components.security_schemes);
 
-    Ok(RestCatalog {
+    let catalog = RestCatalog {
         resources,
         catalog: Catalog {
             dialect: "openapi".to_owned(),
@@ -569,7 +603,53 @@ pub fn build_rest_catalog(
         component_parameters: document.components.parameters,
         component_examples: document.components.examples,
         warnings,
-    })
+    };
+    validate_query_operators(&catalog)?;
+    Ok(catalog)
+}
+
+fn validate_query_operators(catalog: &RestCatalog) -> RefusalResult<()> {
+    let mut paths = catalog.paths.iter().collect::<Vec<_>>();
+    paths.sort_by_key(|(path, _)| *path);
+    for (path, item) in paths {
+        for (method, operation) in [
+            ("GET", &item.get),
+            ("HEAD", &item.head),
+            ("POST", &item.post),
+            ("PUT", &item.put),
+            ("PATCH", &item.patch),
+            ("DELETE", &item.delete),
+        ] {
+            let Some(operation) = operation.as_ref() else {
+                continue;
+            };
+            let Some(extension) = &operation.x_twinning else {
+                continue;
+            };
+            let params = super::routes::query_param_specs(catalog, item, operation);
+            let operator_bases = params
+                .iter()
+                .filter(|param| !param.deep_object && !param.operators.is_empty())
+                .map(|param| param.name.as_str())
+                .collect::<BTreeSet<_>>();
+            for (base, operators) in &extension.query_operators {
+                if operators.is_empty()
+                    || operators
+                        .iter()
+                        .any(|operator| operator.is_empty() || operator.contains(['[', ']']))
+                    || !operator_bases.contains(base.as_str())
+                {
+                    return Err(Box::new(x_twinning_refusal(
+                        "invalid_query_operators",
+                        format!(
+                            "{method} {path} query-operators requires a declared non-deepObject query parameter and nonempty operator suffixes for `{base}`"
+                        ),
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn component_response_name(reference: &str) -> Option<&str> {
@@ -877,10 +957,21 @@ fn build_resource_schema(
     schemas: &HashMap<String, SchemaObject>,
 ) -> RefusalResult<ResourceSchema> {
     let resolved = resolve_schema_for_resource(schema_name, schema, schemas)?;
-    let resource_name = resource_name(schema_name);
-    let meta = resource_meta(schema);
+    if let Some(name) = &schema.resource_name_override
+        && !(name.starts_with(|character: char| character.is_ascii_lowercase())
+            && name
+                .bytes()
+                .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_')))
+    {
+        return Err(Box::new(x_twinning_refusal(
+            "invalid_resource_name",
+            format!("schema `{schema_name}` x-twinning-resource-name must match [a-z][a-z0-9_]*"),
+        )));
+    }
+    let resource_name = resource_name(schema_name, schemas);
+    let meta = resource_meta(schema, schemas);
     let mut warnings = Vec::new();
-    warnings.extend(remote_schema_ref_warnings(schema_name, schema));
+    warnings.extend(remote_schema_ref_warnings(&resource_name, schema));
 
     if resolved.properties.is_empty() {
         match schema_type_string(&resolved).as_deref() {
@@ -971,10 +1062,10 @@ fn canonical_property_name(
     }
 }
 
-fn resource_meta(schema: &SchemaObject) -> ResourceMeta {
+fn resource_meta(schema: &SchemaObject, schemas: &HashMap<String, SchemaObject>) -> ResourceMeta {
     ResourceMeta {
-        item_resource: array_item_resource_name(schema),
-        object_map_value_resource: object_map_value_resource_name(schema),
+        item_resource: array_item_resource_name(schema, schemas),
+        object_map_value_resource: object_map_value_resource_name(schema, schemas),
         path_lookup_columns: Vec::new(),
     }
 }
@@ -995,7 +1086,7 @@ fn add_path_lookup_selector_columns(
             success_response_schema_ref(operation).and_then(|reference| {
                 schema_ref_name(reference)
                     .ok()
-                    .map(|schema_name| resource_name(&schema_name))
+                    .map(|schema_name| resource_name(&schema_name, &document.components.schemas))
             })
         else {
             continue;
@@ -1123,21 +1214,30 @@ fn path_template_params(path: &str) -> Vec<String> {
     params
 }
 
-fn array_item_resource_name(schema: &SchemaObject) -> Option<String> {
+fn array_item_resource_name(
+    schema: &SchemaObject,
+    schemas: &HashMap<String, SchemaObject>,
+) -> Option<String> {
     if !matches!(schema_type_string(schema).as_deref(), Some("array")) {
         return None;
     }
 
-    schema.items.as_deref().and_then(schema_item_resource_name)
+    schema
+        .items
+        .as_deref()
+        .and_then(|item| schema_item_resource_name(item, schemas))
 }
 
-fn schema_item_resource_name(schema: &SchemaObject) -> Option<String> {
+fn schema_item_resource_name(
+    schema: &SchemaObject,
+    schemas: &HashMap<String, SchemaObject>,
+) -> Option<String> {
     schema
         .reference
         .as_deref()
         .and_then(|reference| schema_ref_name(reference).ok())
-        .map(|schema_name| resource_name(&schema_name))
-        .or_else(|| array_item_resource_name(schema))
+        .map(|schema_name| resource_name(&schema_name, schemas))
+        .or_else(|| array_item_resource_name(schema, schemas))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1146,7 +1246,10 @@ enum CircularRefMode {
     Placeholder,
 }
 
-fn object_map_value_resource_name(schema: &SchemaObject) -> Option<String> {
+fn object_map_value_resource_name(
+    schema: &SchemaObject,
+    schemas: &HashMap<String, SchemaObject>,
+) -> Option<String> {
     if !matches!(schema_type_string(schema).as_deref(), Some("object")) {
         return None;
     }
@@ -1165,7 +1268,7 @@ fn object_map_value_resource_name(schema: &SchemaObject) -> Option<String> {
         }
     };
 
-    schema_item_resource_name(&additional_schema)
+    schema_item_resource_name(&additional_schema, schemas)
 }
 
 fn resolve_schema_for_resource(
@@ -1728,8 +1831,17 @@ fn spec_hash(raw_spec: &[u8]) -> String {
     format!("sha256:{:x}", hasher.finalize())
 }
 
-fn resource_name(schema_name: &str) -> String {
-    format!("{}s", schema_name.to_ascii_lowercase())
+fn resource_name(schema_name: &str, schemas: &HashMap<String, SchemaObject>) -> String {
+    schemas
+        .get(schema_name)
+        .and_then(|schema| schema.resource_name_override.clone())
+        .unwrap_or_else(|| format!("{}s", schema_name.to_ascii_lowercase()))
+}
+
+pub(super) fn component_resource_name(catalog: &RestCatalog, reference: &str) -> Option<String> {
+    reference
+        .strip_prefix("#/components/schemas/")
+        .map(|schema_name| resource_name(schema_name, &catalog.component_schemas))
 }
 
 fn additional_properties_allowed(schema: &SchemaObject) -> bool {
@@ -1770,14 +1882,13 @@ fn schema_with_implicit_object_type(schema: &SchemaObject) -> SchemaObject {
     resolved
 }
 
-fn remote_schema_ref_warnings(schema_name: &str, schema: &SchemaObject) -> Vec<SpecWarning> {
+fn remote_schema_ref_warnings(resource_name: &str, schema: &SchemaObject) -> Vec<SpecWarning> {
     let mut references = BTreeSet::new();
     collect_remote_schema_refs(schema, &mut references);
-    let resource_name = resource_name(schema_name);
     references
         .into_iter()
         .map(|reference| SpecWarning {
-            resource_name: Some(resource_name.clone()),
+            resource_name: Some(resource_name.to_owned()),
             field: None,
             message: format!(
                 "Remote OpenAPI schema ref `{reference}` is cataloged as an object placeholder; REST twin v0 does not fetch remote schemas."

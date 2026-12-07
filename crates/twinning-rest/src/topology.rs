@@ -7,7 +7,10 @@ use serde::{Deserialize, Serialize};
 use super::{
     policy::{RoutingConfig, RoutingPolicy, resolve_routing_config},
     routes::{PathPattern, PathSegment, response_has_body, response_ref},
-    spec::{OperationObject, PathItem, RequestBodyObject, RestCatalog, SchemaObject},
+    spec::{
+        OperationObject, PathItem, RequestBodyObject, RestCatalog, SchemaObject,
+        component_resource_name,
+    },
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -797,7 +800,9 @@ fn collect_response_schema_candidates(
             .reference
             .clone()
             .or_else(|| response_ref(catalog, response));
-        reference.as_deref().and_then(component_resource_name)
+        reference
+            .as_deref()
+            .and_then(|reference| component_resource_name(catalog, reference))
     };
     if let Some(response) = operation.responses.get("200")
         && response_has_body(catalog, response)
@@ -847,28 +852,30 @@ fn request_schema_resource(
         .content
         .get("application/json")
         .and_then(|media| media.schema.as_ref())
-        .and_then(schema_resource_name)
+        .and_then(|schema| schema_resource_name(catalog, schema))
         .or_else(|| {
             let mut content = request_body.content.iter().collect::<Vec<_>>();
             content.sort_by_key(|(media_type, _)| media_type.as_str());
-            content
-                .into_iter()
-                .find_map(|(_, media)| media.schema.as_ref().and_then(schema_resource_name))
+            content.into_iter().find_map(|(_, media)| {
+                media
+                    .schema
+                    .as_ref()
+                    .and_then(|schema| schema_resource_name(catalog, schema))
+            })
         })
 }
 
-fn schema_resource_name(schema: &SchemaObject) -> Option<String> {
+fn schema_resource_name(catalog: &RestCatalog, schema: &SchemaObject) -> Option<String> {
     schema
         .reference
         .as_deref()
-        .and_then(component_resource_name)
-        .or_else(|| schema.items.as_deref().and_then(schema_resource_name))
-}
-
-fn component_resource_name(reference: &str) -> Option<String> {
-    reference
-        .strip_prefix("#/components/schemas/")
-        .map(|schema_name| format!("{}s", schema_name.to_ascii_lowercase()))
+        .and_then(|reference| component_resource_name(catalog, reference))
+        .or_else(|| {
+            schema
+                .items
+                .as_deref()
+                .and_then(|item| schema_resource_name(catalog, item))
+        })
 }
 
 fn operations(path_item: &PathItem) -> Vec<&OperationObject> {

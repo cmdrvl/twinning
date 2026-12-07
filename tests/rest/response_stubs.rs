@@ -568,6 +568,222 @@ fn parse_response(raw: &str) -> HttpResponse {
 }
 
 #[test]
+fn query_stubs_match_decoded_multisets_and_validate_structured_filters() {
+    let dir = tempdir().expect("tempdir");
+    let spec = dir.path().join("query-stubs.yaml");
+    fs::write(
+        &spec,
+        r##"
+openapi: 3.0.3
+info: { title: Query stubs, version: "1" }
+components:
+  schemas:
+    Fact:
+      type: object
+      required: [id]
+      properties:
+        id: { type: integer }
+  parameters:
+    filter:
+      name: filter
+      in: query
+      style: deepObject
+      schema:
+        type: object
+        properties:
+          min: { type: integer }
+paths:
+  /facts:
+    get:
+      parameters: &parameters
+        - { name: entity.code, in: query, schema: { type: string } }
+        - { name: tag, in: query, schema: { type: string } }
+        - { name: period.fiscal-year, in: query, schema: { type: integer } }
+        - { $ref: '#/components/parameters/filter' }
+      x-twinning: &operators
+        query-operators: { period.fiscal-year: [gt] }
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object }
+      responses: &responses
+        '200':
+          description: Facts
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/Fact' } }
+  /strict-facts:
+    get:
+      parameters: *parameters
+      x-twinning: *operators
+      responses: *responses
+x-twinning:
+  response-stubs:
+    - { id: fallback, method: GET, path: /facts, status: 200, body: { hit: fallback } }
+    - id: broad
+      method: GET
+      path: /facts
+      when: { query-contains: { tag: a } }
+      status: 200
+      body: { hit: broad }
+    - id: narrow
+      method: GET
+      path: /facts
+      when: { query-contains: { tag: [a, a] } }
+      status: 200
+      body: { hit: narrow }
+    - id: exact
+      method: GET
+      path: /facts
+      when:
+        query-equals: { entity.code: 'A+B space', tag: [b, a, a] }
+        body-json-equals: { ok: true }
+      status: 200
+      body: { hit: exact }
+    - id: structured
+      method: GET
+      path: /strict-facts
+      when:
+        query-equals: { 'period.fiscal-year[gt]': '2023', 'filter[min]': '7' }
+      status: 200
+      body: { hit: structured }
+"##,
+    )
+    .expect("write spec");
+    let server = start_embedded_server(test_config(spec)).expect("server starts");
+    let cases = [
+        (
+            "/facts?tag=a&entity%2Ecode=A%2BB+space&tag=b&tag=a",
+            r#"{"ok":true}"#,
+            "exact",
+        ),
+        (
+            "/facts?entity.code=A%2BB%20space&tag=b&tag=a&tag=a",
+            r#"{"ok":true}"#,
+            "exact",
+        ),
+        (
+            "/facts?entity.code=A%2BB%20space&tag=b&tag=a&tag=a",
+            r#"{"ok":false}"#,
+            "narrow",
+        ),
+        (
+            "/facts?entity.code=A%2BB+space&tag=b&tag=a&tag=a&tag=c",
+            r#"{"ok":true}"#,
+            "narrow",
+        ),
+        (
+            "/facts?entity.code=A%2BB+space&tag=b&tag=a",
+            r#"{"ok":true}"#,
+            "broad",
+        ),
+        ("/facts?tag=b", "", "fallback"),
+        (
+            "/strict-facts?filter%5Bmin%5D=7&period.fiscal-year%5Bgt%5D=2023",
+            "",
+            "structured",
+        ),
+    ];
+    for (path, body, hit) in cases {
+        let response = request(
+            server.addr(),
+            "GET",
+            path,
+            &[("Content-Type", "application/json")],
+            body,
+        );
+        assert_eq!(response.status, 200, "{path}: {}", response.body);
+        let body: Value = serde_json::from_str(&response.body).expect("stub reply");
+        assert_eq!(body["hit"], hit, "{path}");
+    }
+
+    for (path, param) in [
+        ("/facts?filter%5Bunknown%5D=x", "filter[unknown]"),
+        (
+            "/facts?filter%5Bmin%5D%5Bnested%5D=1",
+            "filter[min][nested]",
+        ),
+        (
+            "/facts?period.fiscal-year%5Blt%5D=2023",
+            "period.fiscal-year[lt]",
+        ),
+        ("/facts?undeclared%5Bgt%5D=2023", "undeclared[gt]"),
+        ("/facts?entity.code%5Bgt%5D=2023", "entity.code[gt]"),
+    ] {
+        let response = request(server.addr(), "GET", path, &[], "");
+        assert_eq!(response.status, 400, "{path}: {}", response.body);
+        let body: Value = serde_json::from_str(&response.body).expect("query refusal");
+        assert_eq!(body["code"], "undeclared_query_param", "{path}");
+        assert_eq!(body["param"], param, "{path}");
+    }
+    let response = request(server.addr(), "GET", "/facts?filter%5Bmin%5D=abc", &[], "");
+    assert_eq!(response.status, 400, "{}", response.body);
+    assert_eq!(
+        serde_json::from_str::<Value>(&response.body).unwrap()["code"],
+        "type_mismatch"
+    );
+    for (path, param) in [
+        (
+            "/strict-facts?period.fiscal-year%5Bgt%5D=2024",
+            "period.fiscal-year[gt]",
+        ),
+        ("/strict-facts?filter%5Bmin%5D=8", "filter[min]"),
+    ] {
+        let response = request(server.addr(), "GET", path, &[], "");
+        assert_eq!(response.status, 501, "{}", response.body);
+        let body: Value = serde_json::from_str(&response.body).expect("filter refusal");
+        assert_eq!(body["code"], "unsupported_shape");
+        assert!(body["detail"].as_str().unwrap().contains(param));
+        assert!(
+            body["detail"]
+                .as_str()
+                .unwrap()
+                .contains("requires a matching response stub")
+        );
+    }
+    let session = server.shutdown().expect("shutdown");
+    assert_eq!(session.summary.response_stubs["exact"], 2);
+    assert_eq!(session.summary.response_stubs["narrow"], 2);
+    assert_eq!(session.summary.response_stubs["broad"], 1);
+    assert_eq!(session.summary.response_stubs["fallback"], 1);
+    assert_eq!(session.summary.response_stubs["structured"], 1);
+}
+
+#[test]
+fn ambiguous_query_stubs_refuse_before_the_http_listener_starts()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempdir().expect("tempdir");
+    let spec = dir.path().join("ambiguous-query-stubs.yaml");
+    fs::write(&spec, r#"
+openapi: 3.0.3
+paths:
+  /facts:
+    get:
+      responses: {}
+x-twinning:
+  response-stubs:
+    - { id: tag, method: GET, path: /facts, when: { query-contains: { tag: a } }, status: 200, body: [] }
+    - { id: region, method: GET, path: /facts, when: { query-contains: { region: us } }, status: 200, body: [] }
+"#).expect("write spec");
+    let refusal = match start_embedded_server(test_config(spec)) {
+        Ok(server) => {
+            server
+                .shutdown()
+                .expect("shutdown unexpectedly started listener");
+            return Err(std::io::Error::other("ambiguous stubs allowed to start").into());
+        }
+        Err(refusal) => refusal,
+    };
+    let body = serde_json::to_value(refusal.as_ref()).expect("serialize refusal");
+    assert_eq!(body["refusal"]["code"], "E_REST_INVALID_X_TWINNING");
+    assert_eq!(
+        body["refusal"]["detail"]["reason"],
+        "ambiguous_stub_matcher"
+    );
+    Ok(())
+}
+
+#[test]
 fn response_stub_exact_hit_uses_canonical_json_body_match() {
     let (_dir, spec_path) = response_stub_spec();
     let server = start_embedded_server(test_config(spec_path)).expect("server starts");

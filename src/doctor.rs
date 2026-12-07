@@ -280,7 +280,7 @@ fn capabilities_report() -> CapabilitiesReport {
                 command: "twinning rest --spec <FILE> --json",
                 output: "twinning.rest-report.v0 JSON",
                 read_only: false,
-                description: "Starts an OpenAPI 3.x REST twin. Required input is JSON or YAML; key flags are --run, --serve, --report, --canary, and --port (default 8080). V1 REST twin with adaptive routing (flat-crud, schema-first, prefix-scoped topology), response wrapper detection, remote $ref resolution, auth shape compliance, and matched JSON requestBody validation before response stubs/materialization/unsupported_shape. Nested paths handled via ResourceTopology. Bypasses auth credential validation in bypass mode (shape mode enforces credential presence).",
+                description: "Starts an OpenAPI 3.x REST twin. Required input is JSON or YAML; key flags are --run, --serve, --report, --canary, and --port (default 8080). V1 REST twin with adaptive routing (flat-crud, schema-first, prefix-scoped topology), response wrapper detection, remote $ref resolution, auth shape compliance, and matched JSON requestBody validation before response stubs/materialization/unsupported_shape. Nested paths handled via ResourceTopology. Bypasses auth credential validation in bypass mode (shape mode enforces credential presence). Response stubs support body-json-equals, query-equals, and query-contains. Declared single-level deepObject filters and per-operation x-twinning.query-operators require matching stubs.",
             },
             CommandCapability {
                 command: "twinning mcp --server <COMMAND> --json",
@@ -622,6 +622,8 @@ fn robot_docs() -> String {
         "notes:",
         "  doctor mode does not read schema, snapshot, or verify files",
         "  doctor mode does not bind sockets, run child commands, or write artifacts",
+        "  REST response stubs support when.query-equals and when.query-contains for decoded query pairs",
+        "  REST deepObject and allowlisted comparison suffixes require a matching response stub",
         "  doctor --fix is intentionally unavailable until detector fixtures, backups, inverses, and undo tests exist",
         "",
     ]

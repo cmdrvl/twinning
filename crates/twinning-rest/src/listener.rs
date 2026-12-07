@@ -1,6 +1,7 @@
 //! Axum listener for the OpenAPI-spec-driven REST protocol adapter.
 
 use std::{
+    cell::OnceCell,
     collections::BTreeSet,
     fs,
     net::SocketAddr,
@@ -50,7 +51,9 @@ use super::{
     auth::{AuthExtract, RestAuthMode, check_auth},
     canary::{RestCanaryManifest, RestCanaryReport},
     encode::{encode, encode_rest_refusal},
-    normalize::{IrOp, NormalizeRequest, RestRefusal, normalize_request},
+    normalize::{
+        IrOp, NormalizeRequest, RestRefusal, normalize_request, parse_query, validate_query_params,
+    },
     policy::{RoutingConfig, RoutingPolicy, resolve_routing_config},
     report::RoutingReport,
     request_validation::{RequestValidationOutcome, validate_json_request_body},
@@ -63,7 +66,10 @@ use super::{
     session_log::{RestRequestLog, RestSessionLog, RestSessionSummary, constraint_violation_kind},
     spec::{RestCatalog, SecurityScheme, load_rest_catalog_sliced},
     topology::build_spec_topology,
-    xext::{ResponseStub, ResponseStubBody, resolve_auth_mode, x_twinning_refusal},
+    xext::{
+        QueryValues, ResponseStub, ResponseStubBody, collect_query, resolve_auth_mode,
+        x_twinning_refusal,
+    },
 };
 
 const MAX_REQUEST_BYTES: usize = 1_048_576;
@@ -801,10 +807,33 @@ fn dispatch_inner(
             RequestValidationOutcome::NotDeclared
         };
 
-    if let Some(outcome) =
-        maybe_response_stub(&state.catalog, method, uri.path(), body.as_ref(), &route)
-    {
-        return outcome;
+    if response_stub_candidate_exists(&state.catalog, method, uri.path()) {
+        let query = parse_query(uri.query().unwrap_or_default());
+        let structured = match validate_query_params(&state.catalog, matched.entry, &query) {
+            Ok(structured) => structured,
+            Err(refusal) => return normalization_refusal(refusal, route, &session_id),
+        };
+        if let Some(outcome) = maybe_response_stub(
+            &state.catalog,
+            method,
+            uri.path(),
+            &collect_query(query),
+            body.as_ref(),
+            &route,
+        ) {
+            return outcome;
+        }
+        if let Some(param) = structured {
+            return normalization_refusal(
+                RestRefusal::UnsupportedShape {
+                    detail: format!(
+                        "structured query parameter `{param}` requires a matching response stub"
+                    ),
+                },
+                route,
+                &session_id,
+            );
+        }
     }
 
     if validation.request_valid()
@@ -828,18 +857,7 @@ fn dispatch_inner(
 
     let op = match normalized {
         Ok(op) => op,
-        Err(refusal) => {
-            let code = rest_refusal_code(&refusal).to_owned();
-            let constraint_violation = constraint_violation_kind(&code).map(str::to_owned);
-            return DispatchOutcome {
-                response: encode_rest_refusal(refusal, &session_id),
-                route,
-                outcome: String::from("rest_refusal"),
-                response_stub: None,
-                refusal: Some(code),
-                constraint_violation,
-            };
-        }
+        Err(refusal) => return normalization_refusal(refusal, route, &session_id),
     };
 
     let mut backend = match state.backend.lock() {
@@ -1097,41 +1115,36 @@ fn maybe_response_stub(
     catalog: &RestCatalog,
     method: Method,
     path: &str,
+    query: &QueryValues,
     body: &[u8],
     route: &str,
 ) -> Option<DispatchOutcome> {
     let extension = catalog.x_twinning.as_ref()?;
     let method = method.as_str();
-    for stub in &extension.response_stubs {
-        if stub.method != method || stub.path != path {
-            continue;
-        }
-        if !stub_body_matches(stub, body) {
-            continue;
-        }
-
-        return Some(DispatchOutcome {
-            response: response_from_stub(stub),
-            route: route.to_owned(),
-            outcome: String::from("response_stub"),
-            response_stub: Some(stub.id.clone()),
-            refusal: None,
-            constraint_violation: None,
-        });
-    }
-
-    None
-}
-
-fn stub_body_matches(stub: &ResponseStub, body: &[u8]) -> bool {
-    let Some(expected) = stub.body_json_equals.as_ref() else {
-        return true;
-    };
-    let Ok(actual) = serde_json::from_slice::<serde_json::Value>(body) else {
-        return false;
-    };
-
-    &actual == expected
+    let json_body = OnceCell::new();
+    let stub = extension
+        .response_stubs
+        .iter()
+        .filter(|stub| {
+            stub.method == method
+                && stub.path == path
+                && stub.query_matches(query)
+                && stub.body_json_equals.as_ref().is_none_or(|expected| {
+                    json_body
+                        .get_or_init(|| serde_json::from_slice(body).ok())
+                        .as_ref()
+                        == Some(expected)
+                })
+        })
+        .max_by_key(|stub| stub.specificity())?;
+    Some(DispatchOutcome {
+        response: response_from_stub(stub),
+        route: route.to_owned(),
+        outcome: String::from("response_stub"),
+        response_stub: Some(stub.id.clone()),
+        refusal: None,
+        constraint_violation: None,
+    })
 }
 
 fn response_from_stub(stub: &ResponseStub) -> Response {
@@ -1291,6 +1304,19 @@ fn rest_refusal_code(refusal: &RestRefusal) -> &'static str {
         RestRefusal::UnsupportedMediaType { .. } => "unsupported_media_type",
         RestRefusal::InvalidJson { .. } => "invalid_json",
         RestRefusal::SchemaValidation { .. } => "schema_validation_failed",
+    }
+}
+
+fn normalization_refusal(refusal: RestRefusal, route: String, session_id: &str) -> DispatchOutcome {
+    let code = rest_refusal_code(&refusal).to_owned();
+    let constraint_violation = constraint_violation_kind(&code).map(str::to_owned);
+    DispatchOutcome {
+        response: encode_rest_refusal(refusal, session_id),
+        route,
+        outcome: String::from("rest_refusal"),
+        response_stub: None,
+        refusal: Some(code),
+        constraint_violation,
     }
 }
 

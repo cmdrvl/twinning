@@ -1095,13 +1095,56 @@ x-twinning:
 
 Rules, from `crates/twinning-rest/src/xext.rs`: each stub needs `id`, `method`,
 `path` (starting with `/`, matching the mounted path in the startup route table) and `status` (100 to 599), plus exactly one of `body`,
-`body-text` or `body-file`. The only matcher is
-`when.body-json-equals`. Unknown keys are rejected. A stub whose path matches no
+`body-text` or `body-file`. A `when` block can combine `body-json-equals`,
+`query-equals`, and `query-contains`. All provided conditions must match.
+Query conditions are maps of decoded keys to quoted strings or lists of quoted
+strings, such as `{entity.code: "A+B", tag: ["a", "a"]}`. Parameter order
+doesn't matter. Each repeated value counts once per occurrence.
+`query-equals` requires exactly the declared pairs. `query-contains` also
+allows extra pairs. Exact query matches take precedence over containment,
+then body-only matches and an unconditional fallback. For overlapping
+containment matches, the strict superset of pairs wins. The twin refuses
+tied or incomparable overlaps, contradictory conditions, empty matchers,
+and unknown keys at startup. A stub whose path matches no
 mounted route is refused at startup with `E_REST_INVALID_X_TWINNING`. Stub paths
 are concrete, so a parameterized route needs one stub per concrete path you want
 served. Working examples: `docs/demo/rest/response-stub-schema.yaml` and
 `tests/fixtures/rest/openfigi_v2_v3/response-stub-schema.yaml`. Stubs are
 fixtures, not generated data and not a stateful simulator.
+
+**Structured query filters.** Declare a single-level `style: deepObject` object
+parameter to accept keys like `filter[status]`. Each key must be a declared
+property, and nested names such as `filter[status][eq]` are refused. Comparison
+suffixes are opt-in per operation and per declared base query parameter. For
+example, under an operation's `get` block:
+
+```yaml
+parameters:
+  - name: period.fiscal-year
+    in: query
+    schema: { type: integer }
+x-twinning:
+  query-operators:
+    period.fiscal-year: [gt, lt]
+```
+
+A stub can match `'period.fiscal-year[gt]': "2023"`. The regular dispatcher
+refuses structured filters without a matching stub because its generic
+read engine applies flat equality filters. Unknown bases and suffixes
+return `undeclared_query_param`.
+
+To pin one component's catalog resource key, set `x-twinning-resource-name`
+on that component schema. For example, add it to a local copy of the XBRL US spec:
+
+```yaml
+components:
+  schemas:
+    fact_details:
+      x-twinning-resource-name: fact_details
+      # Keep the upstream schema's remaining fields.
+```
+
+This keeps the route, seed, and catalog key consistent with the named component.
 
 ---
 

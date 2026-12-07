@@ -441,8 +441,10 @@ without any compliance concern.
 
 **Current response-stub boundary.** `x-twinning.response-stubs` is the narrow
 deterministic fixture mechanism available now. A stub matches a concrete method,
-mounted path, and optional canonical JSON request body, then returns a declared
-status/header/body. It is useful for protocol contract cases such as OpenFIGI
+mounted path, optional canonical JSON request body, and optional exact or
+subset of decoded query pairs, counting repeats. It returns a declared
+status/header/body. See the [REST response-stub and query filter notes](../README.md#serving-a-rest-twin-from-an-openapi-spec).
+It is useful for protocol contract cases such as OpenFIGI
 success, no-match, error, malformed, or ambiguity variants. It is not synthetic
 data generation, not random fixture fabrication, and not a stateful scenario
 engine; keep those as separate future capabilities.
