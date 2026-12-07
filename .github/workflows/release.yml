@@ -49,7 +49,7 @@ jobs:
             strip: macos
             use_cross: false
           - target: aarch64-apple-darwin
-            os: macos-15
+            os: macos-26
             archive_ext: tar.gz
             bin: twinning
             strip: macos
@@ -80,6 +80,10 @@ jobs:
       - name: Install cross
         if: matrix.use_cross
         uses: taiki-e/install-action@cross
+
+      - name: Set macOS ARM deployment target
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: echo "MACOSX_DEPLOYMENT_TARGET=11.0" >> "$GITHUB_ENV"
 
       - name: Read version
         id: version
@@ -159,6 +163,18 @@ jobs:
           else
             echo "strip not available; skipping"
           fi
+
+      - name: Verify macOS ARM binaries
+        if: matrix.target == 'aarch64-apple-darwin'
+        env:
+          TWINNING_RELEASE_TAG: ${{ steps.version.outputs.version }}
+        run: |
+          for name in twinning twinning-mcp; do
+            binary="target/aarch64-apple-darwin/release/$name"
+            test "$(lipo -archs "$binary")" = "arm64"
+            test "$(otool -l "$binary" | awk '$1 == "minos" { print $2 }')" = "$MACOSX_DEPLOYMENT_TARGET"
+            test "$("$binary" --version)" = "$name ${TWINNING_RELEASE_TAG#v}"
+          done
 
       - name: Install cross-strip toolchain
         if: matrix.strip == 'linux-cross'
