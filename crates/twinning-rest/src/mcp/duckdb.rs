@@ -5,7 +5,9 @@ use std::{
     fs,
     ops::ControlFlow,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc},
+    thread,
+    time::{Duration, Instant},
 };
 
 use duckdb::{AccessMode, Config, Connection, params};
@@ -26,6 +28,9 @@ type CallResult = std::result::Result<Value, Value>;
 const MAX_CACHED_ROWS: usize = 10_000;
 const MAX_CACHED_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CACHED_RESULTS: usize = 4;
+const DEFAULT_STATEMENT_TIMEOUT_MS: u64 = 5_000;
+const MAX_STATEMENT_TIMEOUT_MS: u64 = 30_000;
+const INTERRUPT_RETRY_INTERVAL: Duration = Duration::from_millis(5);
 
 #[derive(Clone)]
 pub(super) struct DataTools(Arc<Mutex<State>>);
@@ -54,6 +59,8 @@ struct Bindings {
     max_rows: usize,
     #[serde(default = "byte_budget")]
     byte_budget: usize,
+    #[serde(default = "default_statement_timeout_ms")]
+    statement_timeout_ms: u64,
     description_max_chars: Option<usize>,
     #[serde(default)]
     result_labels: ResultLabels,
@@ -86,6 +93,10 @@ fn max_rows() -> usize {
 
 fn byte_budget() -> usize {
     256 * 1024
+}
+
+fn default_statement_timeout_ms() -> u64 {
+    DEFAULT_STATEMENT_TIMEOUT_MS
 }
 
 #[derive(Default, Deserialize)]
@@ -170,6 +181,12 @@ impl DataTools {
             || !(1..=MAX_CACHED_BYTES).contains(&bindings.byte_budget)
         {
             return Err("invalid DuckDB handler bindings or result limits".into());
+        }
+        if !(1..=MAX_STATEMENT_TIMEOUT_MS).contains(&bindings.statement_timeout_ms) {
+            return Err(format!(
+                "statement_timeout_ms must be between 1 and {MAX_STATEMENT_TIMEOUT_MS}"
+            )
+            .into());
         }
         for name in bindings.handlers.keys() {
             if catalog.tool(name).is_none() {
@@ -339,10 +356,12 @@ impl State {
                     self.bindings.result_labels,
                 )?;
                 if args.get("validate").and_then(Value::as_bool) == Some(true) {
-                    self.connection
-                        .query_row(&format!("EXPLAIN {query}"), [], |_| Ok(()))
-                        .map_err(|cause| self.query_error(cause, sql))?;
-                    return Ok(json!({"ok": true, "query": sql, "compiled": true}));
+                    return self.with_statement_timeout(|| {
+                        self.connection
+                            .query_row(&format!("EXPLAIN {query}"), [], |_| Ok(()))
+                            .map_err(|cause| self.query_error(cause, sql))?;
+                        Ok(json!({"ok": true, "query": sql, "compiled": true}))
+                    });
                 }
                 self.run(sql, &query, limit)
             }
@@ -556,6 +575,70 @@ impl State {
     }
 
     fn run(&mut self, original: &str, query: &str, limit: usize) -> CallResult {
+        let result = self.with_statement_timeout(|| self.query_result(original, query))?;
+        if result.rows.is_empty() && !result.fully_cached {
+            return Err(error(
+                "byte_budget_exceeded",
+                "a row exceeds the result cache byte budget",
+            ));
+        }
+        let mut page = self.page(&result, 0, limit, None)?;
+        if page["complete"] == false
+            && page["row_count"].as_u64().unwrap_or_default() < result.rows.len() as u64
+        {
+            let handle = uuid::Uuid::new_v4().to_string();
+            page["result_handle"] = json!(handle);
+            if self.results.len() == MAX_CACHED_RESULTS {
+                self.results.pop_front();
+            }
+            self.results.push_back((handle, result));
+        }
+        Ok(page)
+    }
+
+    fn with_statement_timeout<T>(
+        &self,
+        execute: impl FnOnce() -> std::result::Result<T, Value>,
+    ) -> std::result::Result<T, Value> {
+        let limit_ms = self.bindings.statement_timeout_ms;
+        let deadline = Instant::now() + Duration::from_millis(limit_ms);
+        let interrupt = self.connection.interrupt_handle();
+        thread::scope(|scope| {
+            let (done, completion) = mpsc::channel::<()>();
+            thread::Builder::new()
+                .spawn_scoped(scope, move || {
+                    let mut wait = deadline.saturating_duration_since(Instant::now());
+                    while let Err(mpsc::RecvTimeoutError::Timeout) = completion.recv_timeout(wait) {
+                        interrupt.interrupt();
+                        // DuckDB resets the interrupt flag when starting a new
+                        // statement. The deadline can fall between DESCRIBE and SELECT.
+                        wait = INTERRUPT_RETRY_INTERVAL;
+                    }
+                })
+                .map_err(|cause| {
+                    error(
+                        "query_unavailable",
+                        format!("cannot start DuckDB timeout: {cause}"),
+                    )
+                })?;
+            let result = execute();
+            let expired = Instant::now() >= deadline;
+            drop(done);
+            // The scoped thread joins before the caller releases the connection.
+            if expired {
+                let mut payload = error(
+                    "query_timeout",
+                    format!("DuckDB statement exceeded {limit_ms} ms"),
+                );
+                payload["statement_timeout_ms"] = json!(limit_ms);
+                Err(payload)
+            } else {
+                result
+            }
+        })
+    }
+
+    fn query_result(&self, original: &str, query: &str) -> std::result::Result<QueryResult, Value> {
         // Native mode uses DuckDB's subquery labels, including its duplicate-name suffixes.
         // Inspect the original projection in Snowflake mode so a collision is visible.
         let describe = match self.bindings.result_labels {
@@ -584,27 +667,8 @@ impl State {
                 ));
             }
         }
-        let result = self
-            .collect(original, query, fields)
-            .map_err(|cause| self.query_error(cause, original))?;
-        if result.rows.is_empty() && !result.fully_cached {
-            return Err(error(
-                "byte_budget_exceeded",
-                "a row exceeds the result cache byte budget",
-            ));
-        }
-        let mut page = self.page(&result, 0, limit, None)?;
-        if page["complete"] == false
-            && page["row_count"].as_u64().unwrap_or_default() < result.rows.len() as u64
-        {
-            let handle = uuid::Uuid::new_v4().to_string();
-            page["result_handle"] = json!(handle);
-            if self.results.len() == MAX_CACHED_RESULTS {
-                self.results.pop_front();
-            }
-            self.results.push_back((handle, result));
-        }
-        Ok(page)
+        self.collect(original, query, fields)
+            .map_err(|cause| self.query_error(cause, original))
     }
 
     fn collect(

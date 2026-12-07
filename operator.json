@@ -1,7 +1,7 @@
 {
   "schema_version": "operator.v0",
   "name": "twinning",
-  "version": "0.11.0",
+  "version": "0.11.1",
   "description": "Interface twin bootstrap: parse DDL, prepare deterministic twin artifacts, and stage bounded-memory tournament twins plus heavier replay backends",
   "repository": "https://github.com/cmdrvl/twinning",
   "license": "MIT",
@@ -210,7 +210,7 @@
       "name": "data_handlers",
       "flag": "--data-handlers",
       "type": "file_path",
-      "description": "MCP DuckDB: JSON bindings from declared tool names to read-only handlers"
+      "description": "MCP DuckDB: JSON bindings from declared tools to read-only handlers, including statement_timeout_ms for SQL execution (default 5000, range 1–30000)"
     },
     {
       "name": "restore",

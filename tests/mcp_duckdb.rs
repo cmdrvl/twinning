@@ -6,10 +6,15 @@ use std::{
     fs,
     io::{BufRead, BufReader, Write},
     process::{Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::Duration,
 };
 
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
+
+const SLOW_SQL: &str = "SELECT SUM(hash(i)) AS total FROM range(10000000000) AS numbers(i)";
 
 fn fixture() -> (TempDir, Command) {
     let dir = tempdir().expect("temporary dataset");
@@ -80,6 +85,79 @@ fn fixture() -> (TempDir, Command) {
 fn request(tool: &str, arguments: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
            "params": {"name": tool, "arguments": arguments}})
+}
+
+#[test]
+fn duckdb_interrupts_a_slow_statement_and_reuses_the_connection() {
+    let (dir, mut command) = fixture();
+    fs::write(
+        dir.path().join("bindings"),
+        r#"{"handlers":{"run":"run_query"},"statement_timeout_ms":100}"#,
+    )
+    .unwrap();
+    let mut child = command
+        .arg("--stdio")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (send, replies) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            if send.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    for sql in [SLOW_SQL, "SELECT count(*) AS deals FROM loans.deals"] {
+        writeln!(stdin, "{}", request("run", json!({"sql": sql}))).unwrap();
+    }
+    drop(stdin);
+    let slow = replies.recv_timeout(Duration::from_secs(5));
+    let next = replies.recv_timeout(Duration::from_secs(5));
+    if slow.is_err() || next.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait().unwrap();
+    reader.join().unwrap();
+
+    let slow: Value =
+        serde_json::from_str(&slow.expect("slow query did not stop").unwrap()).unwrap();
+    let next: Value =
+        serde_json::from_str(&next.expect("next query did not reply").unwrap()).unwrap();
+    assert!(status.success());
+    assert_eq!(slow["result"]["isError"], true, "{slow}");
+    let timeout = &slow["result"]["structuredContent"];
+    assert_eq!(timeout["error_kind"], "query_timeout", "{slow}");
+    assert_eq!(timeout["statement_timeout_ms"], 100);
+    assert!(timeout.get("result_handle").is_none());
+    assert_eq!(next["result"]["isError"], false, "{next}");
+    assert_eq!(
+        next["result"]["structuredContent"]["rows"],
+        json!([{"deals":3}])
+    );
+}
+
+#[test]
+fn rejects_statement_timeout_outside_the_supported_range() {
+    for value in [0, 30_001] {
+        let (dir, mut command) = fixture();
+        let bindings = json!({"handlers":{"run":"run_query"},"statement_timeout_ms":value});
+        fs::write(dir.path().join("bindings"), bindings.to_string()).unwrap();
+        let output = command
+            .args(["--stdio", "--json"])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("E_MCP_DUCKDB") && stdout.contains("statement_timeout_ms"),
+            "{output:?}"
+        );
+    }
 }
 
 #[test]
@@ -423,6 +501,15 @@ fn result_labels_and_description_limits_reach_both_wire_representations() {
 #[test]
 fn http_run_child_uses_the_same_data_and_report() {
     let (dir, mut command) = fixture();
+    let bindings_path = dir.path().join("bindings");
+    let mut bindings: Value = serde_json::from_slice(&fs::read(&bindings_path).unwrap()).unwrap();
+    bindings["statement_timeout_ms"] = json!(250);
+    fs::write(bindings_path, bindings.to_string()).unwrap();
+    fs::write(
+        dir.path().join("slow.json"),
+        request("run", json!({"sql":SLOW_SQL})).to_string(),
+    )
+    .unwrap();
     fs::write(
         dir.path().join("request.json"),
         request(
@@ -433,12 +520,26 @@ fn http_run_child_uses_the_same_data_and_report() {
     )
     .unwrap();
     let output = command.args(["--port", "0", "--run",
-        "curl -fsS -H 'Content-Type: application/json' --data @request.json \"$MCP_BASE_URL/\" > answer.json",
+        concat!(
+            "curl -fsS --max-time 5 -H 'Content-Type: application/json' --data @slow.json \"$MCP_BASE_URL/\" > timeout.json && ",
+            "curl -fsS --max-time 5 -H 'Content-Type: application/json' --data @request.json \"$MCP_BASE_URL/\" > answer.json",
+        ),
     ]).output().unwrap();
     assert!(output.status.success(), "{output:?}");
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("5 DuckDB-backed"),
         "{output:?}"
+    );
+    let timeout: Value =
+        serde_json::from_slice(&fs::read(dir.path().join("timeout.json")).unwrap()).unwrap();
+    assert_eq!(timeout["result"]["isError"], true, "{timeout}");
+    assert_eq!(
+        timeout["result"]["structuredContent"]["error_kind"],
+        "query_timeout"
+    );
+    assert_eq!(
+        timeout["result"]["structuredContent"]["statement_timeout_ms"],
+        250
     );
     let answer: Value =
         serde_json::from_slice(&fs::read(dir.path().join("answer.json")).unwrap()).unwrap();
@@ -448,5 +549,6 @@ fn http_run_child_uses_the_same_data_and_report() {
     );
     let report: Value =
         serde_json::from_slice(&fs::read(dir.path().join("report.json")).unwrap()).unwrap();
-    assert_eq!(report["session"]["tool_calls"]["duckdb"], 1);
+    assert_eq!(report["session"]["tool_calls"]["duckdb"], 2);
+    assert_eq!(report["policy_signals"]["refusal_count"], 1);
 }

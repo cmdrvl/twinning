@@ -2407,7 +2407,7 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
 name = "twinning"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "arrow-array 58.3.0",
  "arrow-ipc",
@@ -2449,7 +2449,7 @@ dependencies = [
 
 [[package]]
 name = "twinning-mcp"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "chrono",
  "clap",
@@ -2465,7 +2465,7 @@ dependencies = [
 
 [[package]]
 name = "twinning-mcp-core"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "serde",
  "serde_json",

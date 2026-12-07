@@ -849,6 +849,7 @@ HTTP and `--run`.
   "default_rows": 100,
   "max_rows": 1000,
   "byte_budget": 262144,
+  "statement_timeout_ms": 5000,
   "handlers": {
     "edgar_data__run_query": "run_query",
     "edgar_data__list_tables": "list_tables",
@@ -862,7 +863,13 @@ HTTP and `--run`.
 Exact-match response stubs take precedence, followed by DuckDB handlers and
 then default stubs. `run_query` accepts a single read-only DuckDB SELECT,
 including CTEs and joins. Use `validate: true` to check its plan and
-`ORDER BY` when row order matters. A configured database name also works as
+`ORDER BY` when row order matters. DuckDB execution in `run_query` and
+`sample_rows` shares the `statement_timeout_ms` limit per call. It defaults
+to 5,000 ms and accepts 1–30,000 ms. The budget covers query planning and row
+collection, including `validate: true`. On expiry the twin interrupts DuckDB
+and returns `isError: true` with `structuredContent.error_kind: "query_timeout"`.
+The connection is available for subsequent calls once the interrupt completes.
+A configured database name also works as
 a three-part relation prefix. Decimal columns wider than 15 digits are returned
 as strings to preserve their precision. The optional `catalog` object is keyed by
 `schema.table` and accepts `description`, `query_contract`, and a `columns`
