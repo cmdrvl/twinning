@@ -35,7 +35,7 @@ use twinning_kernel::report::RunReport;
 use crate::{
     backend::BaseSnapshotBackend,
     config::{ChaosConfig, RestConfig},
-    ir::ReadShape,
+    ir::{ReadOp, ReadShape},
     kernel::{
         mutation::execute_mutation,
         read::{execute_read, execute_scan_all},
@@ -874,15 +874,20 @@ fn dispatch_inner(
     };
 
     let result = match op {
-        IrOp::Read(read) if read.shape == ReadShape::FilteredScan && read.predicate.is_none() => {
-            execute_scan_all(
-                &state.catalog.catalog,
-                &*backend,
-                &read.table,
-                &read.projection,
-                read.limit,
-            )
-        }
+        IrOp::Read(ReadOp {
+            shape: ReadShape::FilteredScan,
+            predicate: None,
+            table,
+            projection,
+            limit,
+            ..
+        }) => execute_scan_all(
+            &state.catalog.catalog,
+            &*backend,
+            &table,
+            &projection,
+            limit,
+        ),
         IrOp::Read(read) => execute_read(&state.catalog.catalog, &*backend, &read),
         IrOp::Mutation(mutation) => {
             let result = execute_mutation(&state.catalog.catalog, &mut *backend, &mutation);
