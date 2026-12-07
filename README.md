@@ -896,8 +896,10 @@ The defaults are full descriptions and native DuckDB labels.
 
 `fetch_result` pages the retained prefix of a truncated query. The process
 retains up to four results, each capped at 10,000 rows or 4 MiB of row JSON.
-When the cache limit prevents counting the full result, `rows_total` is
-null. Handles expire on eviction or process exit. The MCP session report
+Each answer's `page` block holds `offset`, `limit`, `total_rows`, `remaining`
+and `next_offset`: take the next page at `page.next_offset` and stop when it is
+null. When the cache limit prevents counting the full result, `rows_total` and
+`page.total_rows` are null. Handles expire on eviction or process exit. The MCP session report
 counts these calls in `session.tool_calls.duckdb` and `policy_signals.duckdb_tool_calls`.
 
 ### REST and MCP reports in `assess`

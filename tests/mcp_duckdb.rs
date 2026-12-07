@@ -260,6 +260,10 @@ fn stdio_executes_analytical_sql_with_stubs_reports_and_refusals() {
     assert_eq!(page["rows"], json!([{"id":1,"region":"OH"}]));
     assert_eq!(page["rows_total"], 3);
     assert_eq!(page["complete"], false);
+    assert_eq!(
+        page["page"],
+        json!({"offset":0,"limit":1,"total_rows":3,"remaining":2,"next_offset":1})
+    );
     let tail = call(
         "fetch",
         json!({"result_handle":page["result_handle"], "offset":1, "limit":3, "columns":["id"]}),
@@ -269,6 +273,18 @@ fn stdio_executes_analytical_sql_with_stubs_reports_and_refusals() {
         json!([{"id":2},{"id":3}])
     );
     assert_eq!(tail["result"]["structuredContent"]["complete"], true);
+    assert_eq!(
+        tail["result"]["structuredContent"]["page"],
+        json!({"offset":1,"limit":3,"total_rows":3,"remaining":0,"next_offset":null})
+    );
+    let past = call(
+        "fetch",
+        json!({"result_handle":page["result_handle"], "offset":3}),
+    );
+    assert_eq!(
+        past["result"]["structuredContent"]["page"]["next_offset"],
+        json!(null)
+    );
 
     let validate = call(
         "run",
@@ -335,7 +351,7 @@ fn stdio_executes_analytical_sql_with_stubs_reports_and_refusals() {
         report["session"]["response_stubs"],
         json!({"exact":1,"evidence":1})
     );
-    assert_eq!(report["session"]["tool_calls"]["duckdb"], 24);
+    assert_eq!(report["session"]["tool_calls"]["duckdb"], 25);
     assert_eq!(report["policy_signals"]["refusal_count"], 11);
 }
 
