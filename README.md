@@ -877,8 +877,8 @@ object with descriptions and tags keyed by column name. Table and column keys
 match without regard to ASCII case; two column keys that differ only by case
 are refused at startup.
 
-`list_tables` reads `match` as keywords, as the live data server does: the text
-is split on whitespace and commas and each word is scored on its own (table
+`list_tables` reads `match` as keywords. The twin splits text on whitespace
+and commas and scores each word on its own (table
 name equal, name prefix, in the name, in the schema, in the description, in
 that order of weight). A table with any hit is listed and higher totals come
 first, so `"new issuance"` finds a table named `..._new_issuance` and also
@@ -901,6 +901,19 @@ and `next_offset`: take the next page at `page.next_offset` and stop when it is
 null. When the cache limit prevents counting the full result, `rows_total` and
 `page.total_rows` are null. Handles expire on eviction or process exit. The MCP session report
 counts these calls in `session.tool_calls.duckdb` and `policy_signals.duckdb_tool_calls`.
+
+#### Differences from Cairn's live data MCP
+
+The built-in handlers serve Twinning's generic DuckDB contract. A recorded
+response stub can replay a captured response for matching arguments. Twinning
+never generates a live admissibility receipt.
+
+| Tool | Built-in DuckDB response | Live data server response |
+| --- | --- | --- |
+| `run_query` and `fetch_result` | Both include `page` on row results. An incomplete page carries a `truncation` string (`page_limit` or `cache_limit`). `fetch_result` echoes `result_handle`. | `page` appears on `fetch_result`. Truncation uses an object with fields such as `row_capped`, `rows_returned` and `note`. `fetch_result` omits the input handle. Live responses carry admissibility metadata. |
+| Query errors | `error` and `error_kind`, including `unknown_column`, `unknown_table` and `query_timeout`. A column hint can appear for an unknown column. | Warehouse errors include `error_code`, `query` and `hint`, with `validated` on validate-only failures. Kinds include `invalid_identifier`, `object_not_found` and `timeout`. |
+| `describe_table` | Column records always include `ORDINAL_POSITION` and `IS_NULLABLE`. | From data-mcp-server 0.2.34, the default omits `ORDINAL_POSITION`, includes `IS_NULLABLE` only for non-nullable columns, and keeps catalog notes that add information. `verbose: true` returns full records. |
+| `list_tables` | Keyword matches use the weighted scoring above. Description length follows `description_max_chars` for each table. | From 0.2.34, ranking favors more matching words in the name, ignores punctuation in terms and moves superseded copies down. Long pages keep descriptions on the first results and can report `descriptions_clipped`. |
 
 ### REST and MCP reports in `assess`
 
