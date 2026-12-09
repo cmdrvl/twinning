@@ -31,7 +31,7 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
-            os: ubuntu-latest
+            os: ubuntu-22.04
             archive_ext: tar.gz
             bin: twinning
             strip: linux
@@ -179,6 +179,23 @@ jobs:
       - name: Install cross-strip toolchain
         if: matrix.strip == 'linux-cross'
         run: sudo apt-get update && sudo apt-get install -y binutils-aarch64-linux-gnu
+
+      - name: Verify Ubuntu 22.04 compatibility
+        if: runner.os == 'Linux'
+        env:
+          TWINNING_TARGET: ${{ matrix.target }}
+          TWINNING_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          for name in twinning twinning-mcp; do
+            binary="target/$TWINNING_TARGET/release/$name"
+            newest=$(readelf --version-info "$binary" | grep -oE 'GLIBC_[0-9]+([.][0-9]+)+' | sort -Vu | tail -1)
+            echo "$name requires $newest"
+            test "$(printf '%s\n' "$newest" GLIBC_2.35 | sort -V | tail -1)" = GLIBC_2.35
+            if [ "$TWINNING_TARGET" = x86_64-unknown-linux-gnu ]; then
+              test "$("$binary" --version)" = "$name ${TWINNING_VERSION#v}"
+            fi
+          done
 
       - name: Strip binaries (linux cross)
         if: matrix.strip == 'linux-cross'
@@ -355,6 +372,7 @@ jobs:
           name: ${{ steps.version.outputs.version }}
           body: |
             This release packages `${{ steps.version.outputs.version }}` for all supported targets.
+            Linux binaries support Ubuntu 22.04 (glibc 2.35).
 
             ## Verification
 
