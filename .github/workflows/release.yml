@@ -74,6 +74,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          # Keep native objects such as DuckDB with the runner's glibc toolchain.
+          key: ${{ matrix.target == 'x86_64-unknown-linux-gnu' && 'ubuntu-22.04' || '' }}
           workspaces: |
             twinning -> target
 
