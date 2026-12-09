@@ -3,6 +3,11 @@ name: Release Build Matrix
 on:
   workflow_dispatch:
     inputs:
+      macos_arm_runner:
+        description: "Hosted runner for the Apple Silicon release build"
+        type: choice
+        default: macos-26
+        options: [macos-26, macos-15]
       update_homebrew:
         description: "Update the Homebrew tap after explicit GL-5 approval"
         required: false
@@ -49,7 +54,7 @@ jobs:
             strip: macos
             use_cross: false
           - target: aarch64-apple-darwin
-            os: macos-26
+            os: ${{ inputs.macos_arm_runner || 'macos-26' }}
             archive_ext: tar.gz
             bin: twinning
             strip: macos
