@@ -85,6 +85,12 @@ jobs:
         if: matrix.target == 'aarch64-apple-darwin'
         run: echo "MACOSX_DEPLOYMENT_TARGET=11.0" >> "$GITHUB_ENV"
 
+      # Ubuntu 22.04 ships Python 3.10, which predates tomllib.
+      - uses: actions/setup-python@v5
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        with:
+          python-version: '3.11'
+
       - name: Read version
         id: version
         shell: bash
