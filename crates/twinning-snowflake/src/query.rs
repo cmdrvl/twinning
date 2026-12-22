@@ -844,11 +844,18 @@ fn convert_bindings(bindings: &HashMap<String, BindingValue>) -> Result<Vec<Json
                     .map(JsonValue::from)
                     .map_err(|error| error.to_string()),
                 "TEXT" => Ok(json!(value.value)),
-                "BOOLEAN" => Ok(json!(value.value.eq_ignore_ascii_case("true"))),
+                "BOOLEAN" => value
+                    .value
+                    .to_ascii_lowercase()
+                    .parse::<bool>()
+                    .map(JsonValue::from)
+                    .map_err(|error| error.to_string()),
+                // Preserve the wire type. A count of days or ticks must never
+                // satisfy a FIXED predicate or a numeric GREATEST assignment.
                 "DATE" | "TIME" | "TIMESTAMP_NTZ" | "TIMESTAMP_LTZ" | "TIMESTAMP_TZ" => value
                     .value
                     .parse::<i64>()
-                    .map(JsonValue::from)
+                    .map(|ticks| json!({"type": value.binding_type, "value": ticks}))
                     .map_err(|error| error.to_string()),
                 "BINARY" => decode_hex(&value.value).map(JsonValue::from),
                 other => Err(format!("unsupported binding type `{other}`")),
@@ -1157,6 +1164,46 @@ mod tests {
         }
         let positions = json!({"2":{"type":"FIXED","value":"3"}});
         assert!(convert_bindings(&serde_json::from_value(positions).unwrap()).is_err());
+    }
+
+    #[test]
+    fn wire_temporal_bindings_cannot_read_or_mutate_integer_columns() {
+        let state = Arc::new(SnowflakeSharedState::new(marks()));
+        let token = insert_session(&state);
+        let before = state.catalog().tables[0].rows.clone();
+        let mut headers = HeaderMap::new();
+        let auth = format!(r#"Snowflake Token="{token}""#);
+        headers.insert(header::AUTHORIZATION, auth.parse().unwrap());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        for kind in [
+            "DATE",
+            "TIME",
+            "TIMESTAMP_TZ",
+            "TIMESTAMP_NTZ",
+            "TIMESTAMP_LTZ",
+        ] {
+            let value = json!({"type":kind,"value":"7"});
+            let requests = [
+                json!({"sqlText":UPSERT,"bindings":{
+                    "1":{"type":"TEXT","value":"a"},
+                    "2":{"type":"FIXED","value":"1"},
+                    "3":value
+                }}),
+                json!({"sqlText":"SELECT n FROM marks WHERE lane = ?", "bindings":{"1":value}}),
+            ];
+            for body in requests {
+                let (status, Json(reply)) = rt.block_on(query_request(
+                    State(state.clone()),
+                    headers.clone(),
+                    Bytes::from(body.to_string()),
+                ));
+                assert_eq!(state.catalog().tables[0].rows, before, "{kind}");
+                assert_eq!(status, StatusCode::BAD_REQUEST);
+                assert_eq!(reply["success"], false);
+            }
+        }
     }
 
     #[test]
