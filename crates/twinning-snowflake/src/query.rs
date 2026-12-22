@@ -16,7 +16,10 @@ use flate2::read::GzDecoder;
 use serde::Deserialize;
 use serde_json::{Value as JsonValue, json};
 use sqlparser::{
-    ast::{Expr, ObjectName, Select, SelectItem, SetExpr, Statement, TableFactor},
+    ast::{
+        BinaryOperator, Expr, GroupByExpr, ObjectName, Select, SelectItem, SetExpr, Statement,
+        TableFactor, Value,
+    },
     dialect::SnowflakeDialect,
     parser::Parser,
 };
@@ -69,8 +72,9 @@ struct QueryOutcome {
 }
 
 #[derive(Debug)]
-struct QueryError {
-    object_name: String,
+enum QueryError {
+    Object(String),
+    Invalid(&'static str),
 }
 
 #[derive(Debug, Clone)]
@@ -118,17 +122,23 @@ pub async fn query_request(
     } = request;
     let _ignored_wire_fields = (sequence_id, query_context_dto, parameters);
     state.record_query(&sql_text);
-    if let Err(error) = convert_bindings(&bindings) {
-        state.record_error();
-        return query_bad_request(format!("Invalid binding: {error}"));
-    }
+    let values = match convert_bindings(&bindings) {
+        Ok(values) => values,
+        Err(error) => {
+            state.record_error();
+            return query_bad_request(format!("Invalid binding: {error}"));
+        }
+    };
 
     let query_id = Uuid::new_v4().to_string();
-    let response = match execute_sql(&state, &token, &sql_text, &query_id) {
+    let response = match execute_bound_sql(&state, &token, &sql_text, &query_id, &values) {
         Ok(response) => response,
         Err(error) => {
             state.record_error();
-            return object_not_found_response(&error.object_name);
+            return match error {
+                QueryError::Object(name) => object_not_found_response(&name),
+                QueryError::Invalid(message) => query_bad_request(message.to_owned()),
+            };
         }
     };
 
@@ -190,11 +200,12 @@ pub async fn query_result(
     (StatusCode::OK, Json(result.response.clone()))
 }
 
-fn execute_sql(
+fn execute_bound_sql(
     state: &SnowflakeSharedState,
     token: &str,
     sql: &str,
     query_id: &str,
+    bindings: &[JsonValue],
 ) -> Result<JsonValue, QueryError> {
     let normalized_sql = normalize_sql(sql);
     if normalized_sql.is_empty() {
@@ -218,7 +229,7 @@ fn execute_sql(
     }
 
     let session = session_for_token(state, token)?;
-    let outcome = route_sql(&normalized_sql, &state.catalog, &session)?;
+    let outcome = route_sql(&normalized_sql, sql, state, &session, bindings)?;
     success_response(
         query_id,
         outcome.result_set,
@@ -229,30 +240,49 @@ fn execute_sql(
 
 fn route_sql(
     sql: &str,
-    catalog: &SnowflakeCatalog,
+    original: &str,
+    state: &SnowflakeSharedState,
     session: &SnowflakeSession,
+    bindings: &[JsonValue],
 ) -> Result<QueryOutcome, QueryError> {
-    if let Some(result_set) = current_function_result(sql, catalog, session) {
-        return Ok(select_outcome(result_set));
-    }
-
-    if let Some(result_set) = metadata_result_for_sql(sql, catalog) {
-        return Ok(select_outcome(result_set));
-    }
-
     let upper = sql.to_ascii_uppercase();
     let keywords = upper.split_whitespace().collect::<Vec<_>>();
+    if keywords.first() == Some(&"MERGE") {
+        let mut catalog = state
+            .catalog
+            .write()
+            .map_err(|_| QueryError::Invalid("Catalog unavailable"))?;
+        let (inserted, updated) =
+            crate::merge::execute(original, &mut catalog, bindings).map_err(QueryError::Invalid)?;
+        let mut result_set = fixed_result("number of rows inserted", inserted);
+        result_set.columns.push(SnowflakeResultColumn {
+            name: "number of rows updated".to_owned(),
+            ..result_set.columns[0].clone()
+        });
+        result_set.rows[0].push(json!(updated));
+        return Ok(QueryOutcome {
+            result_set,
+            statement_type_id: STATEMENT_TYPE_DML,
+        });
+    }
+    let catalog = state.catalog();
+    if let Some(result_set) = current_function_result(sql, &catalog, session) {
+        return Ok(select_outcome(result_set));
+    }
+
+    if let Some(result_set) = metadata_result_for_sql(sql, &catalog) {
+        return Ok(select_outcome(result_set));
+    }
+
     match keywords.as_slice() {
-        ["SELECT", ..] => select_outcome_result(select_from_catalog(sql, catalog)),
+        ["SELECT", ..] => select_from_catalog(original, &catalog, bindings).map(select_outcome),
         ["CREATE", ..] | ["ALTER", ..] | ["DROP", ..] | ["TRUNCATE", ..] => {
             Ok(select_outcome(ddl_result(sql)))
         }
-        ["INSERT", ..] | ["UPDATE", ..] | ["DELETE", ..] | ["MERGE", ..] | ["COPY", ..] => {
-            Ok(QueryOutcome {
-                result_set: dml_result(sql),
-                statement_type_id: STATEMENT_TYPE_DML,
-            })
-        }
+        ["INSERT", ..] | ["UPDATE", ..] | ["DELETE", ..] | ["COPY", ..] => Ok(QueryOutcome {
+            result_set: dml_result(sql),
+            statement_type_id: STATEMENT_TYPE_DML,
+        }),
         ["BEGIN", ..]
         | ["START", "TRANSACTION", ..]
         | ["COMMIT", ..]
@@ -272,12 +302,6 @@ fn route_sql(
     }
 }
 
-fn select_outcome_result(
-    result: Result<SnowflakeResultSet, QueryError>,
-) -> Result<QueryOutcome, QueryError> {
-    result.map(select_outcome)
-}
-
 fn select_outcome(result_set: SnowflakeResultSet) -> QueryOutcome {
     QueryOutcome {
         result_set,
@@ -288,13 +312,13 @@ fn select_outcome(result_set: SnowflakeResultSet) -> QueryOutcome {
 fn select_from_catalog(
     sql: &str,
     catalog: &SnowflakeCatalog,
+    bindings: &[JsonValue],
 ) -> Result<SnowflakeResultSet, QueryError> {
     let dialect = SnowflakeDialect {};
-    let statements = Parser::parse_sql(&dialect, sql).map_err(|_| QueryError {
-        object_name: sql.to_owned(),
-    })?;
-    let Some(Statement::Query(query)) = statements.first() else {
-        return Ok(status_result("Statement executed successfully."));
+    let statements =
+        Parser::parse_sql(&dialect, sql).map_err(|_| QueryError::Invalid("Invalid SELECT"))?;
+    let [Statement::Query(query)] = statements.as_slice() else {
+        return Err(QueryError::Invalid("Expected one SELECT"));
     };
     let SetExpr::Select(select) = query.body.as_ref() else {
         return Ok(status_result("Statement executed successfully."));
@@ -307,10 +331,42 @@ fn select_from_catalog(
     let Some(table_name) = selected_table_name(select) else {
         return Ok(status_result("Statement executed successfully."));
     };
-    let table = catalog.table(&table_name).ok_or_else(|| QueryError {
-        object_name: normalize_lookup_identifier(&table_name),
-    })?;
+    let table = catalog
+        .tables
+        .iter()
+        .find(|t| t.name == table_name)
+        .ok_or(QueryError::Object(table_name))?;
     let projected_columns = selected_columns(select, table)?;
+    let mut filters = Vec::new();
+    let mut remaining = bindings.iter();
+    if let Some(condition) = &select.selection {
+        collect_filters(condition, table, &mut remaining, &mut filters)?;
+    }
+    if remaining.next().is_some() {
+        return Err(QueryError::Invalid("Unused SELECT binding"));
+    }
+    let limit = match &query.limit {
+        None => usize::MAX,
+        Some(Expr::Value(Value::Number(n, _))) => n
+            .parse()
+            .map_err(|_| QueryError::Invalid("Expected nonnegative integer LIMIT"))?,
+        _ => return Err(QueryError::Invalid("Unsupported LIMIT")),
+    };
+    if (!filters.is_empty() || query.limit.is_some())
+        && (select.from.len() != 1
+            || !select.from[0].joins.is_empty()
+            || query.order_by.is_some()
+            || query.offset.is_some()
+            || query.fetch.is_some()
+            || !query.limit_by.is_empty()
+            || select.top.is_some()
+            || select.having.is_some()
+            || select.qualify.is_some()
+            || select.distinct.is_some()
+            || !matches!(&select.group_by, GroupByExpr::Expressions(v, _) if v.is_empty()))
+    {
+        return Err(QueryError::Invalid("Unsupported filtered SELECT"));
+    }
     let columns = projected_columns
         .iter()
         .map(|column| column.result_column.clone())
@@ -318,6 +374,8 @@ fn select_from_catalog(
     let rows = table
         .rows
         .iter()
+        .filter(|row| filters.iter().all(|(i, v)| row.get(*i) == Some(v)))
+        .take(limit)
         .map(|row| {
             projected_columns
                 .iter()
@@ -331,6 +389,51 @@ fn select_from_catalog(
         .collect();
 
     Ok(SnowflakeResultSet { columns, rows })
+}
+
+fn collect_filters(
+    expr: &Expr,
+    table: &SnowflakeTable,
+    bindings: &mut std::slice::Iter<'_, JsonValue>,
+    filters: &mut Vec<(usize, JsonValue)>,
+) -> Result<(), QueryError> {
+    let unsupported = QueryError::Invalid("Expected column = value predicates joined by AND");
+    let Expr::BinaryOp { left, op, right } = expr else {
+        return Err(unsupported);
+    };
+    if *op == BinaryOperator::And {
+        collect_filters(left, table, bindings, filters)?;
+        return collect_filters(right, table, bindings, filters);
+    }
+    let Expr::Identifier(id) = left.as_ref() else {
+        return Err(unsupported);
+    };
+    if *op != BinaryOperator::Eq {
+        return Err(unsupported);
+    }
+    let name = normalize_identifier(id);
+    let index = table
+        .columns
+        .iter()
+        .position(|c| c.name == name)
+        .ok_or(QueryError::Object(name))?;
+    let value = match right.as_ref() {
+        Expr::Value(Value::Placeholder(p)) if p == "?" => bindings
+            .next()
+            .cloned()
+            .ok_or(QueryError::Invalid("Missing SELECT binding"))?,
+        other => scalar_expr_value(other)
+            .map(|(_, v)| v)
+            .ok_or(unsupported)?,
+    };
+    match table.columns[index].sf_type {
+        SnowflakeType::Text { .. } if value.is_string() => {}
+        SnowflakeType::Fixed { scale: 0, .. } if value.is_i64() => {}
+        SnowflakeType::Boolean if value.is_boolean() => {}
+        _ => return Err(QueryError::Invalid("Unsupported predicate type")),
+    }
+    filters.push((index, value));
+    Ok(())
 }
 
 fn selected_table_name(select: &Select) -> Option<String> {
@@ -357,15 +460,13 @@ fn selected_columns(
                 }));
             }
             SelectItem::UnnamedExpr(expr) => {
-                let column_name = expression_column_name(expr).ok_or_else(|| QueryError {
-                    object_name: expr.to_string(),
-                })?;
+                let column_name = expression_column_name(expr)
+                    .ok_or_else(|| QueryError::Object(expr.to_string()))?;
                 columns.push(projected_column(table, &column_name, None)?);
             }
             SelectItem::ExprWithAlias { expr, alias } => {
-                let column_name = expression_column_name(expr).ok_or_else(|| QueryError {
-                    object_name: expr.to_string(),
-                })?;
+                let column_name = expression_column_name(expr)
+                    .ok_or_else(|| QueryError::Object(expr.to_string()))?;
                 columns.push(projected_column(
                     table,
                     &column_name,
@@ -391,20 +492,12 @@ fn projected_column(
     column_name: &str,
     alias: Option<String>,
 ) -> Result<ProjectedColumn, QueryError> {
-    let source_index = table.column_index(column_name).ok_or_else(|| QueryError {
-        object_name: format!(
-            "{}.{}",
-            table.name,
-            normalize_lookup_identifier(column_name)
-        ),
-    })?;
-    let column = table.column(column_name).ok_or_else(|| QueryError {
-        object_name: format!(
-            "{}.{}",
-            table.name,
-            normalize_lookup_identifier(column_name)
-        ),
-    })?;
+    let source_index = table
+        .columns
+        .iter()
+        .position(|c| c.name == column_name)
+        .ok_or_else(|| QueryError::Object(format!("{}.{}", table.name, column_name)))?;
+    let column = &table.columns[source_index];
     let mut result = result_column_from_catalog(column);
     if let Some(alias) = alias {
         result.name = alias;
@@ -611,8 +704,8 @@ fn success_response(
     statement_type_id: i64,
     session: &SnowflakeSession,
 ) -> Result<JsonValue, QueryError> {
-    let encoded = encode_query_result(&result_set.columns, &result_set.rows)
-        .map_err(|error| QueryError { object_name: error })?;
+    let encoded =
+        encode_query_result(&result_set.columns, &result_set.rows).map_err(QueryError::Object)?;
     let total = result_set.rows.len();
 
     Ok(json!({
@@ -646,9 +739,9 @@ fn update_session_context(
     sql: &str,
 ) -> Result<SnowflakeSession, QueryError> {
     let mut sessions = sessions_lock(state)?;
-    let session = sessions.get_mut(token).ok_or_else(|| QueryError {
-        object_name: token.to_owned(),
-    })?;
+    let session = sessions
+        .get_mut(token)
+        .ok_or(QueryError::Invalid("Unknown session"))?;
     let parts = sql.split_whitespace().collect::<Vec<_>>();
     if parts.len() >= 3 {
         let target = normalize_lookup_identifier(parts[2]);
@@ -668,17 +761,19 @@ fn session_for_token(
     token: &str,
 ) -> Result<SnowflakeSession, QueryError> {
     let sessions = sessions_lock(state)?;
-    sessions.get(token).cloned().ok_or_else(|| QueryError {
-        object_name: token.to_owned(),
-    })
+    sessions
+        .get(token)
+        .cloned()
+        .ok_or(QueryError::Invalid("Unknown session"))
 }
 
 fn sessions_lock(
     state: &SnowflakeSharedState,
 ) -> Result<MutexGuard<'_, HashMap<String, SnowflakeSession>>, QueryError> {
-    state.sessions.lock().map_err(|_| QueryError {
-        object_name: "session store lock poisoned".to_owned(),
-    })
+    state
+        .sessions
+        .lock()
+        .map_err(|_| QueryError::Invalid("Session store unavailable"))
 }
 
 fn require_session(
@@ -728,6 +823,11 @@ fn parse_query_request(body: &[u8]) -> Result<QueryRequest, JsonResponse> {
 fn convert_bindings(bindings: &HashMap<String, BindingValue>) -> Result<Vec<JsonValue>, String> {
     let mut ordered = bindings.iter().collect::<Vec<_>>();
     ordered.sort_by_key(|(key, _)| key.parse::<usize>().unwrap_or(usize::MAX));
+    for (i, (key, _)) in ordered.iter().enumerate() {
+        if **key != (i + 1).to_string() {
+            return Err("positions must be consecutive starting at 1".to_owned());
+        }
+    }
 
     ordered
         .into_iter()
@@ -945,6 +1045,15 @@ mod tests {
 
     use super::*;
 
+    fn execute_sql(
+        state: &SnowflakeSharedState,
+        token: &str,
+        sql: &str,
+        query_id: &str,
+    ) -> Result<JsonValue, QueryError> {
+        execute_bound_sql(state, token, sql, query_id, &[])
+    }
+
     #[test]
     fn routes_show_tables_to_arrow_exec_response_with_uppercase_data_key() {
         let catalog = SnowflakeCatalog::from_ddl("CREATE TABLE deals (id int, name varchar);")
@@ -999,6 +1108,109 @@ mod tests {
         assert_arrow_rows(&response, 2);
     }
 
+    const UPSERT: &str = r#"MERGE INTO marks AS t
+        USING (SELECT ? AS "siteId", ? AS lane, ? AS n) AS s
+        ON t."siteId" = s."siteId" AND t.lane = s.lane
+        WHEN MATCHED THEN UPDATE SET n = GREATEST(t.n, s.n), stamp = CURRENT_TIMESTAMP()
+        WHEN NOT MATCHED THEN INSERT (lane, "siteId", n, stamp)
+        VALUES (s.lane, s."siteId", s.n, CURRENT_TIMESTAMP())"#;
+
+    fn marks() -> SnowflakeCatalog {
+        SnowflakeCatalog::from_ddl(
+            r#"CREATE TABLE marks ("siteId" VARCHAR(8), lane INT, n NUMBER(3,0), stamp TIMESTAMP_TZ);
+               INSERT INTO marks VALUES ('a',2,9,0), ('b',1,8,0),
+                  ('a',1,1,0), ('a',1,3,0), ('a',1,2,0);"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn filters_before_limit_and_counts_every_match() {
+        let mut catalog = marks();
+        let sql = r#"SELECT n FROM marks WHERE "siteId" = ? AND lane = ? LIMIT 2"#;
+        let args = [json!("a"), json!(1), json!(2)];
+        let read = |c: &SnowflakeCatalog| select_from_catalog(sql, c, &args[..2]).unwrap().rows;
+        assert_eq!(read(&catalog), vec![vec![json!(1)], vec![json!(3)]]);
+        assert_eq!(
+            crate::merge::execute(UPSERT, &mut catalog, &args),
+            Ok((0, 3))
+        );
+        assert_eq!(read(&catalog), vec![vec![json!(2)], vec![json!(3)]]);
+        let rows = &catalog.tables[0].rows;
+        assert!(rows[..2].iter().all(|r| r[3] == 0));
+        assert!(rows[2..].iter().all(|r| r[3].as_i64().unwrap() > 0));
+        assert_eq!(rows[2][3], rows[4][3]);
+    }
+
+    #[test]
+    fn rejects_ambiguous_predicates_and_malformed_positions() {
+        let catalog = marks();
+        for query in [
+            "lane = ? OR lane = 2",
+            "lane = ? ORDER BY n LIMIT 1",
+            "lane = ? AND n = ?",
+            "siteId = ?",
+            "lane = 1",
+        ] {
+            let sql = format!("SELECT n FROM marks WHERE {query}");
+            assert!(select_from_catalog(&sql, &catalog, &[json!(1)]).is_err());
+        }
+        let positions = json!({"2":{"type":"FIXED","value":"3"}});
+        assert!(convert_bindings(&serde_json::from_value(positions).unwrap()).is_err());
+    }
+
+    #[test]
+    fn failed_merge_leaves_even_earlier_matches_untouched() {
+        let mut catalog = marks();
+        let before = catalog.tables[0].rows.clone();
+        let args = [json!("a"), json!(1), json!(7)];
+        for sql in [
+            UPSERT.replace("GREATEST", "LEAST"),
+            UPSERT.replace("s.lane,", "s.n,"),
+            UPSERT.replace("t.lane = s.lane", "t.lane = s.n"),
+            format!("{UPSERT}; DELETE FROM marks"),
+        ] {
+            assert!(crate::merge::execute(&sql, &mut catalog, &args).is_err());
+        }
+        assert!(crate::merge::execute(UPSERT, &mut catalog, &args[..2]).is_err());
+        let too_big = [json!("a"), json!(1), json!(1000)];
+        assert!(crate::merge::execute(UPSERT, &mut catalog, &too_big).is_err());
+        assert_eq!(catalog.tables[0].rows, before);
+        catalog.tables[0].rows[4][2] = JsonValue::Null;
+        let before = catalog.tables[0].rows.clone();
+        assert!(crate::merge::execute(UPSERT, &mut catalog, &args).is_err());
+        assert_eq!(catalog.tables[0].rows, before);
+    }
+
+    #[test]
+    fn simultaneous_first_writes_share_one_row_across_sessions() {
+        let state = SnowflakeSharedState::new(marks());
+        let first = insert_session(&state);
+        let mut second = session_for_token(&state, &first).unwrap();
+        second.token = "second".to_owned();
+        second.session_id = 2;
+        sessions_lock(&state)
+            .unwrap()
+            .insert("second".into(), second);
+        let gate = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for (token, n) in [(first.as_str(), 12), ("second", 10)] {
+                let state = &state;
+                let gate = &gate;
+                scope.spawn(move || {
+                    let args = [json!("new"), json!(1), json!(n)];
+                    gate.wait();
+                    let reply = execute_bound_sql(state, token, UPSERT, token, &args).unwrap();
+                    assert_arrow_rows(&reply, 1);
+                });
+            }
+        });
+        sessions_lock(&state).unwrap().remove(&first);
+        let sql = r#"SELECT n FROM marks WHERE "siteId" = ?"#;
+        let result = select_from_catalog(sql, &state.catalog(), &[json!("new")]).unwrap();
+        assert_eq!(result.rows, vec![vec![json!(12)]]);
+    }
+
     #[test]
     fn use_database_updates_session_final_context_and_current_database() {
         let state = SnowflakeSharedState::new(SnowflakeCatalog::empty());
@@ -1022,7 +1234,7 @@ mod tests {
         let error = execute_sql(&state, &token, "select * from missing_table", "query-5")
             .expect_err("unknown table");
 
-        assert_eq!("MISSING_TABLE", error.object_name);
+        assert!(matches!(error, QueryError::Object(name) if name == "MISSING_TABLE"));
     }
 
     #[test]

@@ -115,11 +115,14 @@ fn run_inner(config: SnowflakeConfig) -> RefusalResult<Execution> {
         // state is built, so that a signal still ends a slow startup.
         let signals = install_shutdown_signals()?;
         let server = listen(&config, state)?;
-        eprintln!(
-            "Snowflake twin ready - {} tables, {} rows materialized",
-            server.state.catalog.table_count(),
-            server.state.catalog.row_count()
-        );
+        {
+            let catalog = server.state.catalog();
+            eprintln!(
+                "Snowflake twin ready - {} tables, {} rows materialized",
+                catalog.table_count(),
+                catalog.row_count()
+            );
+        }
         eprintln!("account: fakesnow  host: {}", server.addr);
         eprintln!(
             "Connect: snowflake.connector.connect(account='fakesnow', host='{}', port={}, protocol='http', user='x', password='x')",
@@ -238,10 +241,11 @@ fn bootstrap_only(config: &SnowflakeConfig) -> RefusalResult<Execution> {
         rendered.push('\n');
         rendered
     } else {
+        let catalog = state.catalog();
         format!(
             "Snowflake twin ready - {} tables, {} rows materialized\nNext: pass --serve for the interactive HTTP twin or --run <command> to run one child against it\n",
-            state.catalog.table_count(),
-            state.catalog.row_count()
+            catalog.table_count(),
+            catalog.row_count()
         )
     };
     Ok(Execution {

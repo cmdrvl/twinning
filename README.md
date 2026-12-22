@@ -576,6 +576,9 @@ Implemented now:
 - Arrow IPC `rowsetBase64` result encoding with full Snowflake type fidelity
 - `SHOW` and `DESCRIBE` responses for JDBC/DBeaver/dbt compatibility
 - DDL catalog ingestion, query dispatch with `SqlRoute` classification
+- Single-table keyed reads support `column = ?` joined by `AND`, then a literal `LIMIT`.
+- A single-row `MERGE INTO table AS t USING (SELECT ? AS ... ) AS s` can match equal keys, update one integer with `GREATEST(t.n, s.n)`, optionally set a `TIMESTAMP_TZ` with `CURRENT_TIMESTAMP()`, and insert all columns on a miss. Bind text or signed 64-bit integers. Results count actual inserts and updates, including duplicate matches.
+- Sessions share in-memory rows for one server lifetime. MERGEs execute one at a time. This model cannot establish warehouse isolation, uniqueness under concurrent inserts or transaction durability. Other DML returns simulated responses.
 - Session lifecycle, startup report, materialize path
 
 Not implemented yet:

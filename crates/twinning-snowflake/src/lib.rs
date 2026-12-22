@@ -7,6 +7,7 @@ pub mod catalog;
 pub mod config;
 pub mod listener;
 pub mod materialize;
+mod merge;
 pub mod query;
 pub mod report;
 pub mod rowtype;

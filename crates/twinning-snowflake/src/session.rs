@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, RwLock, RwLockReadGuard},
     time::Instant,
 };
 
@@ -39,7 +39,9 @@ impl QueryResult {
 
 #[derive(Debug)]
 pub struct SnowflakeSharedState {
-    pub catalog: Arc<SnowflakeCatalog>,
+    // One shared committed view across HTTP sessions. A statement takes
+    // the write lock before matching rows and releases it after mutation.
+    pub(crate) catalog: RwLock<SnowflakeCatalog>,
     pub sessions: Arc<Mutex<HashMap<String, SnowflakeSession>>>,
     pub results_cache: Arc<Mutex<HashMap<String, QueryResult>>>,
     pub metrics: Arc<Mutex<SnowflakeSessionMetrics>>,
@@ -48,11 +50,17 @@ pub struct SnowflakeSharedState {
 impl SnowflakeSharedState {
     pub fn new(catalog: SnowflakeCatalog) -> Self {
         Self {
-            catalog: Arc::new(catalog),
+            catalog: RwLock::new(catalog),
             sessions: Arc::new(Mutex::new(HashMap::new())),
             results_cache: Arc::new(Mutex::new(HashMap::new())),
             metrics: Arc::new(Mutex::new(SnowflakeSessionMetrics::default())),
         }
+    }
+
+    pub fn catalog(&self) -> RwLockReadGuard<'_, SnowflakeCatalog> {
+        self.catalog
+            .read()
+            .expect("Snowflake catalog lock poisoned")
     }
 
     pub fn report_value(&self) -> serde_json::Value {
@@ -61,7 +69,7 @@ impl SnowflakeSharedState {
             .lock()
             .map(|metrics| metrics.clone())
             .unwrap_or_default();
-        snowflake_report_value(&self.catalog, &metrics)
+        snowflake_report_value(&self.catalog(), &metrics)
     }
 
     pub fn record_request(&self) {
